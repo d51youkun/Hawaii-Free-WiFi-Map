@@ -76,3 +76,21 @@ precondition(!canEstimate(anchorAge: 25, drift: 89.5, step: 0.72, compassAge: 1)
 precondition(!canEstimate(anchorAge: 25, drift: 0, step: 0.72, compassAge: 11))
 precondition(!canEstimate(anchorAge: 25, drift: 0, step: 0, compassAge: 1))
 print("dead reckoning limit tests passed")
+
+let face = directionReading(compass: 45, compassAccuracy: 8, compassAge: 1, isMagnetic: false,
+    course: 180, courseAccuracy: 5, speed: 4, fixAge: 1)!
+precondition(face.cardinal == "北東" && face.roundedDegrees == 45 && !face.isCourse)
+precondition(face.coneHalfAngle == 12)
+let course = directionReading(compass: 45, compassAccuracy: 8, compassAge: 11, isMagnetic: false,
+    course: 180, courseAccuracy: 5, speed: 4, fixAge: 1)!
+precondition(course.cardinal == "南" && course.isCourse)
+precondition(directionReading(compass: nil, compassAccuracy: -1, compassAge: 20, isMagnetic: false,
+    course: -1, courseAccuracy: -1, speed: 0, fixAge: 99) == nil)
+let north = directionReading(compass: 359.8, compassAccuracy: 44, compassAge: 0, isMagnetic: true,
+    course: 0, courseAccuracy: -1, speed: 0, fixAge: 1)!
+precondition(north.cardinal == "北" && north.roundedDegrees == 0 && north.coneHalfAngle == 44 && north.isMagnetic)
+precondition(!shouldAcceptPosition(oldAccuracy: 10, oldAge: 2, newAccuracy: 500, newAge: 0))
+precondition(shouldAcceptPosition(oldAccuracy: 10, oldAge: 5, newAccuracy: 500, newAge: 0))
+precondition(shouldAcceptPosition(oldAccuracy: 10, oldAge: 2, newAccuracy: 15, newAge: 0))
+precondition(!shouldAcceptPosition(oldAccuracy: 10, oldAge: 2, newAccuracy: -1, newAge: 0))
+print("orientation/uncertainty and position stability tests passed")

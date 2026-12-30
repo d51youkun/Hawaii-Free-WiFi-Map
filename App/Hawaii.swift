@@ -422,6 +422,13 @@ struct SettingsView: View {
           LabeledContent("権限", value: m.permissionText)
           LabeledContent("歩数補完", value: m.motionText)
           TimelineView(.periodic(from: .now, by: 1)) { _ in
+            if let reading = m.direction {
+              LabeledContent(reading.source, value: "\(reading.cardinal) \(reading.roundedDegrees)° ±\(Int(reading.accuracy.rounded()))°")
+            } else {
+              LabeledContent("方角", value: "未取得")
+            }
+          }
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
             LabeledContent("位置の種類", value: m.positionSource)
           }
           Text("標準測位を常に優先し、途切れた場合は最後の有効な位置から最大120秒・90mまで歩数/方位で補完します。推定中は自動経路案内を保留します。Wi-Fiに接続しても位置が必ず取得できるわけではありません。")

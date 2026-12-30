@@ -34,6 +34,8 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   @Published var fix: CLLocation?
   @Published var heading: Double?
   @Published var headingTime = Date.distantPast
+  @Published var headingAccuracy: Double = -1
+  @Published var headingIsMagnetic = false
   @Published var locationStatus = "位置情報を準備中"
   @Published var permission: CLAuthorizationStatus = .notDetermined
   @Published var precision: CLAccuracyAuthorization = .reducedAccuracy
@@ -77,15 +79,12 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     @unknown default: return "不明"
     }
   }
-  var bearing: Double? {
-    if activeEstimate != nil, -headingTime.timeIntervalSinceNow <= 10 {
-      return heading.map { $0 * 180 / Double.pi }
-    }
-    guard let fix, !weakFix else { return nil }
-    return markerBearing(course: fix.course, courseAccuracy: fix.courseAccuracy, speed: fix.speed,
-      fixAge: -fix.timestamp.timeIntervalSinceNow,
-      compass: heading.map { $0 * 180 / Double.pi },
-      compassAge: -headingTime.timeIntervalSinceNow)
+  var direction: DirectionReading? {
+    directionReading(compass: heading.map { $0 * 180 / Double.pi },
+      compassAccuracy: headingAccuracy, compassAge: -headingTime.timeIntervalSinceNow,
+      isMagnetic: headingIsMagnetic,
+      course: fix?.course ?? -1, courseAccuracy: fix?.courseAccuracy ?? -1,
+      speed: fix?.speed ?? -1, fixAge: fix.map { -$0.timestamp.timeIntervalSinceNow } ?? .infinity)
   }
   @Published var manual: P?
   @Published var estimate: P?
@@ -175,13 +174,14 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   var origin: P? { manual ?? activeEstimate ?? measured }
   var weakFix: Bool {
     guard let f = fix else { return true }
-    return f.horizontalAccuracy < 0 || f.horizontalAccuracy > 65 || -f.timestamp.timeIntervalSinceNow > 20
+    let age = -f.timestamp.timeIntervalSinceNow
+    return !f.horizontalAccuracy.isFinite || f.horizontalAccuracy < 0 || f.horizontalAccuracy > 65 || age > 20 || age < -2
   }
   override init() {
     super.init()
     gps.delegate = self
-    gps.desiredAccuracy = kCLLocationAccuracyBest
-    gps.headingFilter = 4
+    gps.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+    gps.headingFilter = 1
     gps.distanceFilter = kCLDistanceFilterNone
     gps.activityType = .otherNavigation
     gps.pausesLocationUpdatesAutomatically = false
@@ -215,7 +215,10 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     let first = !hasStarted
     hasStarted = true
     wantsLocation = true
-    if first && selected == nil { awaitingCenter = true }
+    if first {
+      UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+      if selected == nil { awaitingCenter = true }
+    }
     updateHeadingOrientation()
     synchronizeLocation()
   }
@@ -242,7 +245,19 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     case .portraitUpsideDown: gps.headingOrientation = .portraitUpsideDown
     case .landscapeLeft: gps.headingOrientation = .landscapeLeft
     case .landscapeRight: gps.headingOrientation = .landscapeRight
-    default: break
+    default:
+      // iPad may be lying flat or mounted. Fall back to the visible interface
+      // orientation; interface and physical landscape names are opposite.
+      if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+        .first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }) {
+        switch scene.interfaceOrientation {
+        case .portrait: gps.headingOrientation = .portrait
+        case .portraitUpsideDown: gps.headingOrientation = .portraitUpsideDown
+        case .landscapeLeft: gps.headingOrientation = .landscapeRight
+        case .landscapeRight: gps.headingOrientation = .landscapeLeft
+        default: break
+        }
+      }
     }
   }
   private func stopTracking() {
@@ -298,7 +313,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     lastStep = n
     // A valid system fix always wins, including satellite fixes without Wi-Fi.
     // Do not reset the anchor on an imprecise Wi-Fi/cellular result.
-    guard weakFix, manual == nil, mode == 1, let anchor = lastReliableFix, let h = heading,
+    guard weakFix, manual == nil, mode == 1, let anchor = lastReliableFix, let h = heading, headingAccuracy >= 0, headingAccuracy <= 30,
       canEstimate(anchorAge: -anchor.timestamp.timeIntervalSinceNow, drift: drift, step: d,
         compassAge: -headingTime.timeIntervalSinceNow)
     else { return }
@@ -308,13 +323,18 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     locationStatus = "測位中断：歩数と方位で短距離補完中（推定）"
   }
   func locationManager(_ manager: CLLocationManager, didUpdateHeading h: CLHeading) {
-    if wantsLocation, h.headingAccuracy >= 0 && h.headingAccuracy <= 35 {
+    if wantsLocation, h.headingAccuracy >= 0 && h.headingAccuracy <= 45 {
       let degrees = h.trueHeading >= 0 ? h.trueHeading : h.magneticHeading
       if degrees >= 0 && degrees < 360 {
         heading = degrees * Double.pi / 180
         headingTime = h.timestamp
+        headingAccuracy = h.headingAccuracy
+        headingIsMagnetic = h.trueHeading < 0
       }
-    } else { heading = nil }
+    } else {
+      heading = nil
+      headingAccuracy = -1
+    }
   }
   func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
     guard wantsLocation else { return }
@@ -326,8 +346,16 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
   }
   func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-    guard wantsLocation, let f = locations.last, f.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(f.coordinate) else { return }
-    if let previous = fix, previous.timestamp > f.timestamp { return }
+    guard wantsLocation, let f = locations.reversed().first(where: {
+      $0.horizontalAccuracy.isFinite && $0.horizontalAccuracy >= 0 &&
+      -$0.timestamp.timeIntervalSinceNow >= -2 && CLLocationCoordinate2DIsValid($0.coordinate)
+    }) else { return }
+    if let previous = fix {
+      if previous.timestamp > f.timestamp { return }
+      guard shouldAcceptPosition(oldAccuracy: previous.horizontalAccuracy,
+          oldAge: -previous.timestamp.timeIntervalSinceNow, newAccuracy: f.horizontalAccuracy,
+          newAge: -f.timestamp.timeIntervalSinceNow) else { return }
+    }
     fix = f
     locationStatus = weakFix ? "測位結果あり（精度不足または古い結果）" : "現在地を取得しました"
     if awaitingCenter, !weakFix, let p = measured, p.d(centers[island]) < 180_000 {

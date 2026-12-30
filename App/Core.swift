@@ -14,6 +14,44 @@ func markerBearing(course: Double, courseAccuracy: Double, speed: Double, fixAge
   return nil
 }
 
+// The cone represents device orientation, not the route direction. If a
+// recent valid compass sample is absent, show travel bearing as a distinct mode.
+struct DirectionReading: Equatable {
+  let degrees: Double
+  let accuracy: Double
+  let isCourse: Bool
+  let isMagnetic: Bool
+  var cardinal: String {
+    ["北", "北東", "東", "南東", "南", "南西", "西", "北西"][Int((degrees + 22.5) / 45) % 8]
+  }
+  var roundedDegrees: Int { Int(degrees.rounded()) % 360 }
+  var coneHalfAngle: Double { max(12, min(45, accuracy)) }
+  var source: String { isCourse ? "進行方向" : (isMagnetic ? "端末の方角（磁北）" : "端末の方角") }
+}
+func directionReading(compass: Double?, compassAccuracy: Double, compassAge: Double,
+                      isMagnetic: Bool, course: Double, courseAccuracy: Double,
+                      speed: Double, fixAge: Double) -> DirectionReading? {
+  func valid(_ n: Double) -> Bool { n.isFinite && n >= 0 && n < 360 }
+  if let compass, valid(compass), compassAge >= -2 && compassAge <= 10,
+     compassAccuracy >= 0 && compassAccuracy <= 45 {
+    return DirectionReading(degrees: compass, accuracy: compassAccuracy, isCourse: false, isMagnetic: isMagnetic)
+  }
+  if valid(course), fixAge >= -2 && fixAge <= 20, speed.isFinite && speed >= 1.5,
+      courseAccuracy >= 0 && courseAccuracy <= 45 {
+    return DirectionReading(degrees: course, accuracy: courseAccuracy, isCourse: true, isMagnetic: false)
+  }
+  return nil
+}
+
+// Reject a very coarse replacement only for a few seconds after a recent
+// accurate fix. Beyond that, display the latest reported accuracy honestly.
+func shouldAcceptPosition(oldAccuracy: Double, oldAge: Double, newAccuracy: Double, newAge: Double) -> Bool {
+  guard newAccuracy.isFinite && newAccuracy >= 0 && newAge.isFinite && newAge >= -2 else { return false }
+  if oldAge >= -2 && oldAge <= 4 && oldAccuracy >= 0 && oldAccuracy <= 25 &&
+      newAccuracy > max(40, oldAccuracy * 2.5) { return false }
+  return true
+}
+
 // Bound dead reckoning to a recent real anchor and short total drift; never
 // promote an estimate to a measured position or use it indefinitely.
 func canEstimate(anchorAge: Double, drift: Double, step: Double, compassAge: Double) -> Bool {

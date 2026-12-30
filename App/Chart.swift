@@ -137,22 +137,30 @@ struct Chart: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
           if let p = m.activeEstimate ?? m.measured {
             let estimated = m.activeEstimate != nil
+            let reading = m.direction
             ZStack {
-              Circle().fill(Color.blue.opacity(0.18)).frame(width: 66, height: 66)
-              Circle().fill(.white).frame(width: 52, height: 52)
-                .overlay(Circle().stroke(Color.blue, lineWidth: 3))
+              if let reading {
+                DirectionCone(halfAngle: reading.coneHalfAngle)
+                  .fill(RadialGradient(colors: [Color.blue.opacity(0.85), Color.blue.opacity(0.20)],
+                    center: .center, startRadius: 9, endRadius: 88))
+                  .overlay(DirectionCone(halfAngle: reading.coneHalfAngle)
+                    .stroke(Color.blue.opacity(0.78), lineWidth: 1.6))
+                  .frame(width: 180, height: 180)
+                  .rotationEffect(.degrees(reading.degrees))
+              }
+              Circle().fill(Color.blue.opacity(0.18)).frame(width: 54, height: 54)
+              Circle().fill(.blue).frame(width: 35, height: 35)
+                .overlay(Circle().stroke(.white, lineWidth: 3))
                 .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
-              if let direction = m.bearing {
+              if let reading {
                 Image(systemName: "location.north.fill")
-                  .font(.system(size: 36, weight: .bold))
-                  .foregroundStyle(.blue)
-                  .rotationEffect(.degrees(direction))
-              } else {
-                Circle().fill(.blue).frame(width: 32, height: 32)
+                  .font(.system(size: 21, weight: .bold))
+                  .foregroundStyle(.white)
+                  .rotationEffect(.degrees(reading.degrees))
               }
               if m.weakFix {
                 Circle().stroke(.orange, style: StrokeStyle(lineWidth: 3, dash: [5, 4]))
-                  .frame(width: 58, height: 58)
+                  .frame(width: 47, height: 47)
               }
               Text(estimated ? "推定現在地" : (m.weakFix ? "現在地（低精度）" : "現在地"))
                 .font(.system(size: 14, weight: .heavy))
@@ -161,8 +169,8 @@ struct Chart: View {
                 .background(m.weakFix ? Color.orange : Color.blue, in: Capsule())
                 .overlay(Capsule().stroke(.white, lineWidth: 1.5))
                 .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                .fixedSize().offset(y: 44)
-            }
+                .fixedSize().offset(y: 34)
+            }.frame(width: 180, height: 180)
             .accessibilityLabel(estimated ? "推定現在地" : (m.weakFix ? "現在地（精度不足）" : "現在地"))
             .position(screen(p))
           }
@@ -195,9 +203,26 @@ struct Chart: View {
           VStack(alignment: .trailing, spacing: 12) {
             DualClock().padding(12).atlasGlass(RoundedRectangle(cornerRadius: 22))
             VStack(spacing: 16) {
-            Image(systemName: "location.north.fill").rotationEffect(.radians(m.heading ?? 0))
-              .foregroundStyle(.red)
-            Text(m.heading.map { "\(Int($0*180/Double.pi))°" } ?? "方位不明").font(.caption)
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+              VStack(spacing: 4) {
+                Text("地図は北が上").font(.caption2).foregroundStyle(.secondary)
+                if let reading = m.direction {
+                  Image(systemName: "location.north.fill")
+                    .rotationEffect(.degrees(reading.degrees))
+                    .foregroundStyle(.blue).font(.title2)
+                  Text("\(reading.cardinal) \(reading.roundedDegrees)°").font(.headline.monospacedDigit())
+                  Text(reading.source).font(.caption2)
+                  Text("方角 ±\(Int(reading.accuracy.rounded()))°").font(.caption2.monospacedDigit())
+                } else {
+                  Image(systemName: "location.north.circle").foregroundStyle(.secondary)
+                  Text("方角未取得").font(.caption)
+                }
+                if let fix = m.fix {
+                  Text(m.activeEstimate != nil ? "推定位置" : "位置 ±" + meters(fix.horizontalAccuracy))
+                    .font(.caption2.monospacedDigit()).foregroundStyle(m.weakFix ? .orange : .secondary)
+                }
+              }.accessibilityElement(children: .combine)
+            }
             Button("拡大", systemImage: "plus") { m.scale = min(6, m.scale * 2) }
             Button("縮小", systemImage: "minus") { m.scale = max(0.001, m.scale / 2) }
             Button("現在地", systemImage: "location.fill") {
@@ -229,5 +254,24 @@ struct Chart: View {
           }
         }
     }
+  }
+}
+
+
+// Up-facing sector, expressed in screen points rather than fabricated meters.
+// Only the sensed heading and its reported uncertainty rotate/widen it.
+struct DirectionCone: Shape {
+  let halfAngle: Double
+  func path(in rect: CGRect) -> Path {
+    let c = CGPoint(x: rect.midX, y: rect.midY)
+    let r = min(rect.width, rect.height) * 0.48
+    var p = Path()
+    p.move(to: c)
+    for step in 0...32 {
+      let angle = (-90 - halfAngle + 2 * halfAngle * Double(step) / 32) * Double.pi / 180
+      p.addLine(to: CGPoint(x: c.x + r * cos(angle), y: c.y + r * sin(angle)))
+    }
+    p.closeSubpath()
+    return p
   }
 }

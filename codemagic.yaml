@@ -1,0 +1,28 @@
+workflows:
+  ipad-unsigned:
+    name: Hawaii Wi-Fi Map (unsigned iPad IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: "27.3"
+    scripts:
+      - name: Test routes on all six islands
+        script: |
+          set -eu
+          swiftc -O App/Core.swift main.swift -o "$TMPDIR/check"
+          "$TMPDIR/check"
+      - name: Build and validate unsigned iPad IPA
+        script: |
+          set -eu
+          BUILD_DIR="$CM_BUILD_DIR/build"
+          mkdir -p "$BUILD_DIR/Payload"
+          xcodebuild -project Hawaii.xcodeproj -target Hawaii -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO REPOSITORY=d51youkun/Hawaii-Free-WiFi-Map CONFIGURATION_BUILD_DIR="$BUILD_DIR/Payload" build
+          cd "$BUILD_DIR"
+          test -x Payload/Hawaii.app/Hawaii
+          test "$(plutil -extract UIDeviceFamily.0 raw -o - Payload/Hawaii.app/Info.plist)" = 2
+          if plutil -extract UIDeviceFamily.1 raw -o - Payload/Hawaii.app/Info.plist 2>/dev/null; then exit 1; fi
+          for i in 0 1 2 3 4 5; do test -s "Payload/Hawaii.app/$i.json"; done
+          /usr/bin/zip -qry Hawaii-unsigned.ipa Payload/Hawaii.app
+          unzip -tq Hawaii-unsigned.ipa
+    artifacts:
+      - build/Hawaii-unsigned.ipa

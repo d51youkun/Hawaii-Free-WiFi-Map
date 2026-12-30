@@ -3,6 +3,17 @@ import Foundation
 import CoreGraphics
 #endif
 
+// North-up map bearing: travel course while moving, otherwise a recent compass
+// reading. Never invent a pointing direction when sensors are unavailable.
+func markerBearing(course: Double, courseAccuracy: Double, speed: Double, fixAge: Double,
+                   compass: Double?, compassAge: Double) -> Double? {
+  func valid(_ n: Double) -> Bool { n.isFinite && n >= 0 && n < 360 }
+  if fixAge >= -2 && fixAge <= 20 && speed.isFinite && speed >= 1.5 &&
+      courseAccuracy >= 0 && courseAccuracy <= 45 && valid(course) { return course }
+  if compassAge >= -2 && compassAge <= 10, let compass, valid(compass) { return compass }
+  return nil
+}
+
 struct P: Hashable {
   let x, y: Double
   init(_ lon: Double, _ lat: Double) {

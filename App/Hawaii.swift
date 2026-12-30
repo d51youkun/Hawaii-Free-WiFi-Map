@@ -1,12 +1,14 @@
 import CoreLocation
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 @main struct Hawaii: App {
   var body: some Scene { WindowGroup { Home() } }
 }
 struct Home: View {
   @StateObject var m = Model()
+  @Environment(\.scenePhase) private var scenePhase
   @State var query = ""
   @State var cat = "すべて"
   @State var filter = 0
@@ -92,7 +94,14 @@ struct Home: View {
                      startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
     }
     .sheet(isPresented: $storage) { downloads }
-    .sheet(isPresented: $settings) { SettingsView() }
+    .sheet(isPresented: $settings) { SettingsView(m: m) }
+    .onChange(of: scenePhase, initial: true) { _, phase in
+      if phase == .active { m.resumeLocation() }
+      else if phase == .background { m.pauseLocation() }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+      m.updateHeadingOrientation()
+    }
     .sheet(isPresented: $tripPanel) { TripPanel(m: m) }
     .fullScreenCover(item: $taxi) { card in TaxiAddressView(card: card) }
   }
@@ -106,7 +115,7 @@ struct Home: View {
             )
             if m.weakFix { Text("精度不足または古い位置です。自動案内を保留中").foregroundStyle(.orange) }
           } else {
-            Text("Wi-Fi測位は圏外で取得できない場合があります")
+            Text(m.locationStatus).foregroundStyle(.secondary)
           }
           if m.manual != nil {
             Text("指定地点を使用中・自動追跡なし").foregroundStyle(.orange)
@@ -121,7 +130,6 @@ struct Home: View {
           m.manual = nil
           m.picking = false
           m.locate()
-          if let p = m.measured { m.center = p }
         }
         Button(m.picking ? "キャンセル" : "地図で補正") {
           m.navAfterPicking = false
@@ -400,85 +408,20 @@ struct NavigationCard: View {
   }
 }
 
-// Separate one-shot diagnostic manager: it never resets a route or uploads a fix.
-final class LocationCheck: NSObject, ObservableObject, CLLocationManagerDelegate {
-  private let manager = CLLocationManager()
-  @Published var authorization: CLAuthorizationStatus = .notDetermined
-  @Published var precision: CLAccuracyAuthorization = .reducedAccuracy
-  @Published var fix: CLLocation?
-  @Published var state = "未検証"
-  private var waiting = false
-  override init() {
-    super.init()
-    manager.delegate = self
-    manager.desiredAccuracy = kCLLocationAccuracyBest
-    authorization = manager.authorizationStatus
-    precision = manager.accuracyAuthorization
-  }
-  var permissionText: String {
-    switch authorization {
-    case .notDetermined: return "未許可"
-    case .restricted: return "制限あり"
-    case .denied: return "拒否"
-    case .authorizedAlways, .authorizedWhenInUse: return "許可済み"
-    @unknown default: return "不明"
-    }
-  }
-  func run() {
-    fix = nil
-    waiting = true
-    state = "位置情報を取得中…"
-    authorization = manager.authorizationStatus
-    precision = manager.accuracyAuthorization
-    if authorization == .notDetermined {
-      manager.requestWhenInUseAuthorization()
-    } else {
-      requestFix()
-    }
-  }
-  private func requestFix() {
-    guard waiting else { return }
-    if authorization == .authorizedAlways || authorization == .authorizedWhenInUse {
-      waiting = false
-      manager.requestLocation()
-    } else if authorization != .notDetermined {
-      waiting = false
-      state = "位置情報の権限がありません。iPadの設定で許可してください。"
-    }
-  }
-  func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-    authorization = manager.authorizationStatus
-    precision = manager.accuracyAuthorization
-    requestFix()
-  }
-  func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-    guard let location = locations.last, location.horizontalAccuracy >= 0 else {
-      state = "有効な測位結果がありません"
-      return
-    }
-    fix = location
-    let age = -location.timestamp.timeIntervalSinceNow
-    state = age <= 20 && location.horizontalAccuracy <= 65
-      ? "測位成功（案内精度の目安を達成）" : "測位結果あり（精度不足または古い結果）"
-  }
-  func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-    waiting = false
-    state = "測位できません: " + error.localizedDescription
-  }
-}
-
+// Share the map's manager: a successful diagnostic is immediately visible
+// on the map and does not replace or reset the travel plan.
 struct SettingsView: View {
   @Environment(\.dismiss) private var dismiss
-  @StateObject private var check = LocationCheck()
+  @ObservedObject var m: Model
   var body: some View {
     NavigationStack {
       Form {
         Section("位置情報の検証") {
-          LabeledContent("権限", value: check.permissionText)
-          LabeledContent("精度の許可", value: check.precision == .fullAccuracy ? "正確な位置情報" : "おおよその位置情報")
-          Button("現在地を検証", systemImage: "location.viewfinder") { check.run() }
-          Text(check.state).foregroundStyle(.secondary)
-          if let f = check.fix {
+          LabeledContent("権限", value: m.permissionText)
+          LabeledContent("精度の許可", value: m.precision == .fullAccuracy ? "正確な位置情報" : "おおよその位置情報")
+          Button("現在地を検証", systemImage: "location.viewfinder") { m.locate(recenter: false) }
+          Text(m.locationStatus).foregroundStyle(.secondary)
+          if let f = m.fix {
             LabeledContent("緯度", value: String(format: "%.6f", f.coordinate.latitude))
             LabeledContent("経度", value: String(format: "%.6f", f.coordinate.longitude))
             LabeledContent("水平精度", value: String(format: "±%.0f m", f.horizontalAccuracy))
@@ -486,7 +429,12 @@ struct SettingsView: View {
               LabeledContent("取得時刻", value: f.timestamp.formatted(date: .omitted, time: .standard) + " / " + String(max(0, Int(-f.timestamp.timeIntervalSinceNow))) + "秒前")
             }
           }
-          Text("位置データは端末内でのみ使用します。Wi-Fiモデルではオフライン時の測位ができない場合があります。測位できなければ地図で出発地を指定できます。")
+          Button("iPadの位置情報設定を開く", systemImage: "gear") {
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+          }
+          Text("AppNext内ではAppNextの位置情報権限を使用します。iPadの設定 → プライバシーとセキュリティ → 位置情報サービス → AppNext（または地図アプリ）で使用中のみ許可し、正確な位置情報をオンにしてください。")
+            .font(.footnote)
+          Text("位置データは端末内でのみ使用します。Wi-Fiモデルや通信圏外では取得できない場合があります。測位できなければ地図で出発地を指定できます。")
             .font(.footnote)
         }
         Section("ナビ") {

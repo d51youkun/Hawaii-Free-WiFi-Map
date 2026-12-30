@@ -1,6 +1,7 @@
 import CoreLocation
 import CoreMotion
 import SwiftUI
+import UIKit
 
 let islands = ["オアフ島", "マウイ島", "ハワイ島", "カウアイ島", "モロカイ島", "ラナイ島"]
 let centers = [
@@ -31,6 +32,31 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   @Published var selected: Spot?
   @Published var fix: CLLocation?
   @Published var heading: Double?
+  @Published var headingTime = Date.distantPast
+  @Published var locationStatus = "位置情報を準備中"
+  @Published var permission: CLAuthorizationStatus = .notDetermined
+  @Published var precision: CLAccuracyAuthorization = .reducedAccuracy
+  private var wantsLocation = false
+  private var requestedPermission = false
+  private var tracking = false
+  private var hasStarted = false
+  private var motionRequested = false
+  var permissionText: String {
+    switch permission {
+    case .notDetermined: return "未許可"
+    case .denied: return "拒否"
+    case .restricted: return "制限あり"
+    case .authorizedAlways, .authorizedWhenInUse: return "許可済み"
+    @unknown default: return "不明"
+    }
+  }
+  var bearing: Double? {
+    guard let fix, !weakFix else { return nil }
+    return markerBearing(course: fix.course, courseAccuracy: fix.courseAccuracy, speed: fix.speed,
+      fixAge: -fix.timestamp.timeIntervalSinceNow,
+      compass: heading.map { $0 * 180 / Double.pi },
+      compassAge: -headingTime.timeIntervalSinceNow)
+  }
   @Published var manual: P?
   @Published var estimate: P?
   @Published var route: Route?
@@ -126,6 +152,11 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     gps.delegate = self
     gps.desiredAccuracy = kCLLocationAccuracyBest
     gps.headingFilter = 4
+    gps.distanceFilter = kCLDistanceFilterNone
+    gps.activityType = .otherNavigation
+    gps.pausesLocationUpdatesAutomatically = false
+    permission = gps.authorizationStatus
+    precision = gps.accuracyAuthorization
     let bundled = Bundle.main.url(forResource: "InitialTrip", withExtension: "json").flatMap { try? Data(contentsOf: $0) }.flatMap { try? TripPlan.decode($0) }
     if let data = UserDefaults.standard.data(forKey: "tripPlan"),
        let saved = try? TripPlan.decode(data) {
@@ -142,45 +173,126 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   }
   var awaitingCenter = false
   var navAfterPicking = false
-  func locate() {
-    awaitingCenter = true
-    gps.requestWhenInUseAuthorization()
-    gps.startUpdatingLocation()
-    gps.startUpdatingHeading()
-    if CMPedometer.isStepCountingAvailable() {
-      lastStep = 0
-      steps.stopUpdates()
-      steps.startUpdates(from: Date()) { [weak self] data, _ in
-        guard let n = data?.numberOfSteps.intValue else { return }
-        DispatchQueue.main.async { self?.walk(n) }
-      }
+  // The foreground permission belongs to the installed host (AppNext when
+  // hosted). Use only public Core Location APIs and the user's OS permission.
+  func resumeLocation() {
+    let first = !hasStarted
+    hasStarted = true
+    wantsLocation = true
+    if first && selected == nil { awaitingCenter = true }
+    updateHeadingOrientation()
+    synchronizeLocation()
+  }
+  func pauseLocation() {
+    wantsLocation = false
+    stopTracking()
+  }
+  func locate(recenter: Bool = true) {
+    wantsLocation = true
+    if recenter { awaitingCenter = true; motionRequested = true }
+    stopTracking()
+    requestedPermission = false
+    updateHeadingOrientation()
+    synchronizeLocation()
+    if recenter, !weakFix, let p = measured, p.d(centers[island]) < 180_000 {
+      center = p
+      scale = max(scale, 0.6)
+      awaitingCenter = false
     }
+  }
+  func updateHeadingOrientation() {
+    switch UIDevice.current.orientation {
+    case .portrait: gps.headingOrientation = .portrait
+    case .portraitUpsideDown: gps.headingOrientation = .portraitUpsideDown
+    case .landscapeLeft: gps.headingOrientation = .landscapeLeft
+    case .landscapeRight: gps.headingOrientation = .landscapeRight
+    default: break
+    }
+  }
+  private func stopTracking() {
+    if tracking {
+      gps.stopUpdatingLocation()
+      gps.stopUpdatingHeading()
+      steps.stopUpdates()
+      tracking = false
+    }
+  }
+  private func synchronizeLocation() {
+    permission = gps.authorizationStatus
+    precision = gps.accuracyAuthorization
+    guard wantsLocation else { return }
+    switch permission {
+    case .authorizedAlways, .authorizedWhenInUse:
+      locationStatus = precision == .fullAccuracy ? "現在地を取得中…" : "おおよその位置情報のみ許可。正確な位置情報をオンにできます。"
+      if !tracking {
+        tracking = true
+        gps.startUpdatingLocation()
+        if CLLocationManager.headingAvailable() { gps.startUpdatingHeading() }
+        if motionRequested && CMPedometer.isStepCountingAvailable() {
+          lastStep = 0
+          steps.startUpdates(from: Date()) { [weak self] data, _ in
+            guard let n = data?.numberOfSteps.intValue else { return }
+            DispatchQueue.main.async { self?.walk(n) }
+          }
+        }
+      }
+    case .notDetermined:
+      locationStatus = "位置情報の使用を許可してください"
+      if !requestedPermission {
+        requestedPermission = true
+        gps.requestWhenInUseAuthorization()
+      }
+    case .denied, .restricted:
+      stopTracking()
+      fix = nil
+      heading = nil
+      estimate = nil
+      locationStatus = "位置情報を許可できません。iPad設定でAppNext（または地図アプリ）の位置情報を確認してください。"
+    @unknown default:
+      stopTracking()
+      locationStatus = "位置情報の許可状態が不明です"
+    }
+  }
+  func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+    synchronizeLocation()
   }
   func walk(_ n: Int) {
     let d = Double(max(0, n - lastStep)) * 0.72
     lastStep = n
     guard d > 0, manual == nil, mode == 1, let f = fix, -f.timestamp.timeIntervalSinceNow > 8,
-      -f.timestamp.timeIntervalSinceNow < 120, drift + d < 90, let p = origin, let h = heading,
+      -f.timestamp.timeIntervalSinceNow < 120, drift + d < 90, let p = origin, let h = heading, -headingTime.timeIntervalSinceNow <= 10,
       let map
     else { return }
     drift += d
     estimate = map.snap(P(m: p.x + d * sin(h), n: p.y + d * cos(h)))
   }
   func locationManager(_ manager: CLLocationManager, didUpdateHeading h: CLHeading) {
-    if h.headingAccuracy >= 0 {
-      heading = (h.trueHeading < 0 ? h.magneticHeading : h.trueHeading) * Double.pi / 180
-    }
+    if wantsLocation, h.headingAccuracy >= 0 && h.headingAccuracy <= 35 {
+      let degrees = h.trueHeading >= 0 ? h.trueHeading : h.magneticHeading
+      if degrees >= 0 && degrees < 360 {
+        heading = degrees * Double.pi / 180
+        headingTime = h.timestamp
+      }
+    } else { heading = nil }
   }
   func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-    message = "位置を取得できません。出発地を指定できます。"
+    guard wantsLocation else { return }
+    if (error as? CLError)?.code == .denied {
+      synchronizeLocation()
+      locationStatus = "位置情報が拒否されています。iPad設定のAppNext（または地図アプリ）を確認してください。"
+    } else {
+      locationStatus = "測位待機中。電波・位置情報設定を確認、または地図で出発地を指定してください。"
+    }
   }
   func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-    guard let f = locations.last, f.horizontalAccuracy >= 0 else { return }
+    guard wantsLocation, let f = locations.last, f.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(f.coordinate) else { return }
     if let previous = fix, previous.timestamp > f.timestamp { return }
     fix = f
-    if awaitingCenter, let p = measured {
+    locationStatus = weakFix ? "測位結果あり（精度不足または古い結果）" : "現在地を取得しました"
+    if awaitingCenter, !weakFix, let p = measured, p.d(centers[island]) < 180_000 {
       center = p
-      awaitingCenter = weakFix
+      scale = max(scale, 0.6)
+      awaitingCenter = false
     }
     estimate = nil
     drift = 0

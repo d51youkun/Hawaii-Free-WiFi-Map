@@ -69,9 +69,7 @@ struct Chart: View {
               ellipseIn: CGRect(x: t.x - a, y: t.y - a, width: 2 * a, height: 2 * a))
             ctx.fill(circle, with: .color(.blue.opacity(0.18)))
             ctx.stroke(circle, with: .color(.blue.opacity(0.6)))
-            ctx.fill(
-              Path(ellipseIn: CGRect(x: t.x - 8, y: t.y - 8, width: 16, height: 16)),
-              with: .color(m.weakFix ? .orange : .blue))
+
           }
         }
         if let p = m.manual ?? m.estimate {
@@ -134,6 +132,26 @@ struct Chart: View {
             }
           }
         }
+        // Separate marker above roads and pins; non-interactive so pin taps still
+        // work. A blue dot is honest when the heading/course is unknown.
+        if let p = m.measured {
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
+            ZStack {
+              Circle().fill(.white).frame(width: 36, height: 36).shadow(radius: 3)
+              if let direction = m.bearing {
+                Image(systemName: "location.north.fill")
+                  .font(.system(size: 26, weight: .bold))
+                  .foregroundStyle(.blue)
+                  .rotationEffect(.degrees(direction))
+              } else {
+                Circle().fill(.blue).frame(width: 27, height: 27)
+              }
+            }
+            .opacity(m.weakFix ? 0.55 : 1)
+            .accessibilityLabel(m.weakFix ? "現在地（精度不足）" : "現在地")
+          }
+          .position(screen(p)).zIndex(10).allowsHitTesting(false)
+        }
       }.clipped().contentShape(Rectangle())
         .simultaneousGesture(
           DragGesture(minimumDistance: 6).updating($drag) { v, state, _ in state = v.translation }
@@ -173,10 +191,6 @@ struct Chart: View {
                 m.manual = nil
               }
               m.locate()
-              if let p = m.origin {
-                m.center = p
-                m.scale = 0.6
-              }
             }
             Button("島全体", systemImage: "globe.asia.australia") {
               m.center = m.map?.lines.first.map { P(m: $0.box.midX, n: $0.box.midY) } ?? c

@@ -59,3 +59,12 @@ let enriched = try TripPlan.decode(Data(tripJSON.replacingOccurrences(of: "\"nam
 precondition(trip.sameSchedule(as: enriched))
 precondition(enriched.stops[0].destination?.address == "123 Test Street")
 print("address enrichment and plan compatibility passed")
+
+// Direction follows course only for a usable, recent moving fix; otherwise
+// use the compass or display a non-directional blue location dot.
+precondition(markerBearing(course: 90, courseAccuracy: 5, speed: 3, fixAge: 2, compass: 180, compassAge: 1) == 90)
+precondition(markerBearing(course: 90, courseAccuracy: 5, speed: 0, fixAge: 2, compass: 180, compassAge: 1) == 180)
+precondition(markerBearing(course: 90, courseAccuracy: -1, speed: 3, fixAge: 2, compass: nil, compassAge: 1) == nil)
+precondition(markerBearing(course: 90, courseAccuracy: 5, speed: 3, fixAge: 40, compass: 180, compassAge: 12) == nil)
+precondition(markerBearing(course: 360, courseAccuracy: 5, speed: 3, fixAge: 2, compass: 0, compassAge: 1) == 0)
+print("location bearing selection passed")

@@ -1,0 +1,27 @@
+name: iPad Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test routes on all six islands
+        run: swiftc -O App/Core.swift main.swift -o "$RUNNER_TEMP/check" && "$RUNNER_TEMP/check"
+      - name: Build iPad application
+        run: |
+          set -eu
+          xcodebuild -project Hawaii.xcodeproj -target Hawaii -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO REPOSITORY="$GITHUB_REPOSITORY" CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/Payload" build
+          cd "$RUNNER_TEMP"
+          test -x Payload/Hawaii.app/Hawaii
+          for i in 0 1 2 3 4 5; do test -s "Payload/Hawaii.app/$i.json"; done
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/Hawaii-unsigned.ipa" Payload/Hawaii.app
+      - name: Publish directly to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "ipad-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" Hawaii-unsigned.ipa --target "$GITHUB_SHA" --title "Hawaii Free Wi-Fi Map • $GITHUB_RUN_NUMBER" --notes "未署名のiPad専用IPA。実機への導入には再署名が必要です。地図と施設情報 © OpenStreetMap contributors, ODbL 1.0."

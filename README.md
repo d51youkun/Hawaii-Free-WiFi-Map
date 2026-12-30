@@ -1,0 +1,26 @@
+# Hawaii Free Wi-Fi Map
+
+iPadOS 17 以上、SwiftUI。Hawaii.xcodeproj を開き、Hawaii ターゲットで実行します。実機では Signing の Team と使用可能な Bundle ID を設定します。ローカルビルドでは REPOSITORY を公開先の owner/repo に合わせます。
+
+## ビルドと配布
+
+公開 GitHub リポジトリの main に配置すると .github/workflows/release.yml が macos-15 で実データの経路テストと iphoneos ビルドを実行します。成功時に未署名の Hawaii-unsigned.ipa を gh release create で直接添付します。Actions artifact は使用しません。署名とプロビジョニングなしでは通常の実機に直接インストールできません。
+
+## 地図とデータ
+
+© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)。
+App/Data の派生データベースは [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) で提供します。[Geofabrik Hawaii](https://download.geofabrik.de/north-america/us/hawaii.html) の PBF から生成します。再生成には python -m pip install osmium shapely の後、python extract.py hawaii.osm.pbf と python islands.py を順に実行します。data.yml は毎月および手動で再生成します。main への書き込み権限が必要です。アプリの保存画面では島別に更新します。更新を削除すると同梱版に戻ります。
+
+初期データはオアフ161、マウイ29、ハワイ65、カウアイ25、モロカイ1、ラナイ1件。internet_access=wlan で名称のあるノードとウェイから明示的な通信有料を除外しています。施設の利用条件はOSMのタグに基づく推定です。無料が未確認の候補も含みます。OSM抽出日時と現地確認日は異なります。住所が一部しか登録されていない場合は登録部分だけを表示します。ウェイの位置には中間の頂点を使います。
+
+## 動作と限界
+
+地図の内容は海岸線・道路・道路名・Wi-Fi地点です。島内で検索します。固定縮尺の平面近似で A* 探索し、距離を徒歩80、車500、自転車240 m/分で割った概算時間を表示します。道路の方向やアクセス属性の一部を反映します。立体交差、右左折禁止、全ての私道や車種規制、交通状況は扱えません。経路の端は最寄りの道路頂点で、施設入口とは限りません。案内を安全判断に使わないでください。
+
+測位の水平精度が65 mを超えるか20秒以上経過すると自動案内を保留します。測位間隔が8秒を超えたときの歩行推定は歩幅72 cm、端末上端の向き、近傍18 mの道路線を使い、約90 mまたは最終測位から120秒で更新を停止します。推定値は自動再探索には使用しません。コンパス、歩数、オフライン日本語音声の可用性は実機依存です。出発地を指定したときは自動追跡しません。フォアグラウンド専用です。
+
+## 検証
+
+swiftc -O App/Core.swift main.swift -o /tmp/check && /tmp/check で各島、各移動手段について少なくとも1経路が成立し終点の進捗が一致することを確認します。全施設の到達性や経路の合法性を保証する試験ではありません。
+
+実機では機内モードでの再起動、6島の描画・検索、地図での出発地指定、音声再生、位置権限拒否、測位の時刻・誤差、端末回転と方位、再探索、更新中断からの復旧、VoiceOver と文字サイズを確認してください。

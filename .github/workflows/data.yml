@@ -1,0 +1,30 @@
+name: Refresh Hawaii OSM
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "12 9 1 * *"
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          set -eu
+          python -m pip install osmium shapely
+          curl -fSL --retry 3 https://download.geofabrik.de/north-america/us/hawaii-latest.osm.pbf -o hawaii.osm.pbf
+          python extract.py hawaii.osm.pbf
+          python islands.py
+          swiftc -O App/Core.swift main.swift -o /tmp/check
+          /tmp/check
+          git config user.name github-actions
+          git config user.email github-actions[bot]@users.noreply.github.com
+          git add App/Data
+          git diff --cached --quiet || git commit -m "Refresh OSM island packs"
+          git push origin HEAD:main

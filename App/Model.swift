@@ -46,6 +46,68 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   @Published var favorites = UserDefaults.standard.stringArray(forKey: "stars") ?? [] {
     didSet { UserDefaults.standard.set(favorites, forKey: "stars") }
   }
+  @Published var trip: TripPlan? {
+    didSet {
+      if let trip, let data = try? JSONEncoder().encode(trip) {
+        UserDefaults.standard.set(data, forKey: "tripPlan")
+      } else { UserDefaults.standard.removeObject(forKey: "tripPlan") }
+    }
+  }
+  @Published var tripIndex = 0 {
+    didSet { UserDefaults.standard.set(tripIndex, forKey: "tripIndex") }
+  }
+  var currentStop: TripStop? {
+    guard let trip, trip.stops.indices.contains(tripIndex) else { return nil }
+    return trip.stops[tripIndex]
+  }
+  func importTrip(_ data: Data) throws {
+    let plan = try TripPlan.decode(data)
+    clear()
+    selected = nil
+    manual = nil
+    estimate = nil
+    trip = plan
+    tripIndex = 0
+  }
+  func chooseStop(_ i: Int, previousOrigin: Bool = false, startNavigation: Bool = false) {
+    guard let trip, trip.stops.indices.contains(i) else { return }
+    if i != tripIndex { manual = nil; estimate = nil }
+    tripIndex = i
+    let stop = trip.stops[i]
+    guard let destination = stop.destination else {
+      clear()
+      selected = nil
+      message = "集合場所の座標は未確定です。予約確認書を優先してください。"
+      return
+    }
+    let show = { [weak self] in
+      guard let self, self.tripIndex == i, self.trip?.stops.indices.contains(i) == true else { return }
+      self.clear()
+      self.selected = destination
+      self.mode = stop.mode
+      self.center = destination.p
+      self.scale = 0.35
+      if previousOrigin, i > 0, trip.stops[i-1].island == stop.island,
+         let p = trip.stops[i-1].point {
+        self.manual = p
+        self.estimate = nil
+      }
+      if startNavigation { self.calculate() }
+    }
+    if island != stop.island || map == nil { load(stop.island, then: show) } else { show() }
+  }
+  func advanceTrip() {
+    guard let trip, trip.stops.indices.contains(tripIndex) else { return }
+    let i = trip.next(after: tripIndex)
+    manual = nil
+    estimate = nil
+    if i == trip.stops.count {
+      tripIndex = i
+      clear()
+      selected = nil
+      message = "予定の行き先をすべて完了しました"
+    } else { chooseStop(i) }
+  }
   @Published var recent = UserDefaults.standard.stringArray(forKey: "recent") ?? [] {
     didSet { UserDefaults.standard.set(recent, forKey: "recent") }
   }
@@ -61,7 +123,12 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     gps.delegate = self
     gps.desiredAccuracy = kCLLocationAccuracyBest
     gps.headingFilter = 4
-    load(0)
+    if let data = UserDefaults.standard.data(forKey: "tripPlan"),
+       let saved = try? TripPlan.decode(data) {
+      trip = saved
+      tripIndex = min(saved.stops.count, max(0, UserDefaults.standard.integer(forKey: "tripIndex")))
+    }
+    load(currentStop?.island ?? 0)
   }
   var awaitingCenter = false
   var navAfterPicking = false
@@ -135,6 +202,16 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     recent = Array(([s.id] + recent.filter { $0 != s.id }).prefix(30))
   }
   func calculate() {
+    // A stale/off-island GPS fix must not be interpreted as a valid trip start.
+    if let s = selected, s.id.hasPrefix("trip/"), manual == nil,
+       (weakFix || measured.map { $0.d(s.p) > 180_000 } != false) {
+      clear()
+      picking = true
+      navAfterPicking = true
+      center = s.p
+      message = "現在地が未確認です。地図で出発地点を指定するか、現在地を取得してください。"
+      return
+    }
     guard let p = origin, let map, let s = selected else {
       picking = true
       navAfterPicking = selected != nil && map != nil
@@ -162,7 +239,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
       }
     }
   }
-  func load(_ i: Int) {
+  func load(_ i: Int, then: (() -> Void)? = nil) {
     clear()
     selected = nil
     map = nil
@@ -179,7 +256,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
       DispatchQueue.main.async {
         if id == self.loadID {
           self.map = atlas
-          if atlas == nil { self.message = "読込エラー" }
+          if atlas == nil { self.message = "読込エラー" } else { then?() }
         }
       }
     }

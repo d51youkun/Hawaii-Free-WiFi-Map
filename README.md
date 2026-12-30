@@ -4,7 +4,7 @@ iPadOS 17 以上、SwiftUI。Hawaii.xcodeproj を開き、Hawaii ターゲット
 
 ## ビルドと配布
 
-公開 GitHub リポジトリの main に配置すると .github/workflows/release.yml が macos-latest で実データの経路テストと iphoneos ビルドを実行します。iPad 専用の端末指定と ZIP の整合性を検査し、未署名の Hawaii-unsigned.ipa を gh release create で直接添付します。Actions artifact は使用しません。署名とプロビジョニングなしでは通常の実機に直接インストールできません。
+公開 GitHub リポジトリの main に配置すると .github/workflows/release.yml が xcode-27 で実データの経路テストと iphoneos ビルドを実行します。iPad 専用の端末指定と ZIP の整合性を検査し、未署名の Hawaii-unsigned.ipa を gh release create で直接添付します。Actions artifact は使用しません。署名とプロビジョニングなしでは通常の実機に直接インストールできません。
 
 ## 地図とデータ
 
@@ -32,3 +32,14 @@ swiftc -O App/Core.swift main.swift -o /tmp/check && /tmp/check で各島、各�
 - 設定の位置情報診断は、Core Locationの許可・精度・緯度経度・測定時刻を端末内で確認。位置情報の送信はありません。
 - ハワイ（Pacific/Honolulu）と日本（Asia/Tokyo）の時計と日付を地図右上に表示。
 - Codemagic の iPad unsigned workflow は Xcode 27.3／M2 で同じ経路テストを実施し、IPA を出力します。
+
+
+## 1.2.0 旅行の行き先
+
+旅行プランJSONを「旅行の行き先」から読み込みます。訪問順はインポート順を維持し、到着・次へで次の地点を選択します。任意の地点も選べます。現在地または地図で指定した出発地から文字ナビを行い、前の訪問先を明示的に出発地として設定できます。行き先周辺のWi-Fi候補を直線距離順で最大5件提示します。集合場所未確定の地点は座標なしで保存し、経路を捏造しません。プランと進捗は端末内のみで保存。個人の予定は公開リポジトリ・IPA・サーバーに含めません。
+
+JSON形式例（mode: 1 徒歩、2 車、4 自転車、island: 0〜5）:
+```json
+{"title":"旅行プラン","stops":[{"id":"first","day":"1日目","time":"10:00","name":"目的地","note":"入口を現地で確認","island":0,"mode":1,"longitude":-157.85,"latitude":21.3}]}
+```
+座標未確定時はlongitude/latitudeを両方nullにしてください。行程と営業時間の確認、道路標識と予約確認書を優先してください。

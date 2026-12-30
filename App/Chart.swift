@@ -77,6 +77,12 @@ struct Chart: View {
           Image(systemName: "location.circle.fill").font(.largeTitle).foregroundStyle(.orange)
             .position(screen(p))
         }
+        if !m.picking, let stop = m.currentStop, stop.island == m.island, let p = stop.point {
+          Button { m.chooseStop(m.tripIndex) } label: {
+            Image(systemName: "mappin.circle.fill").font(.system(size: 36)).foregroundStyle(.white, .orange)
+              .shadow(radius: 3)
+          }.accessibilityLabel(stop.name).position(screen(p))
+        }
         if !m.picking {
           ForEach(pins) { s in
             Button {

@@ -1,5 +1,6 @@
 import CoreLocation
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main struct Hawaii: App {
   var body: some Scene { WindowGroup { Home() } }
@@ -11,6 +12,7 @@ struct Home: View {
   @State var filter = 0
   @State var storage = false
   @State var settings = false
+  @State var tripPanel = false
   @State var onlyFree = false
   @State var collapsed = false
   var matches: [Spot] {
@@ -55,6 +57,15 @@ struct Home: View {
             ForEach(islands.indices, id: \.self) { i in Text(islands[i]).tag(i) }
           }.pickerStyle(.menu)
           location
+          Button {
+            tripPanel = true
+          } label: {
+            HStack {
+              Label("旅行の行き先", systemImage: "list.number")
+              Spacer()
+              if let stop = m.currentStop { Text(stop.name).font(.caption).lineLimit(1) }
+            }
+          }.buttonStyle(.borderedProminent)
           if !m.message.isEmpty { Text(m.message).foregroundStyle(.orange) }
           Divider()
           if let s = m.selected { details(s) } else { search(spots) }
@@ -81,6 +92,7 @@ struct Home: View {
     }
     .sheet(isPresented: $storage) { downloads }
     .sheet(isPresented: $settings) { SettingsView() }
+    .sheet(isPresented: $tripPanel) { TripPanel(m: m) }
   }
   var location: some View {
     VStack(alignment: .leading, spacing: 7) {
@@ -180,6 +192,23 @@ struct Home: View {
         }
         Text(s.name).font(.title2.bold())
         Text(s.cat + " ・ " + s.rule).foregroundStyle(.teal)
+        if s.id.hasPrefix("trip/") {
+          HStack {
+            Button("行き先一覧") { tripPanel = true }
+            Spacer()
+            if m.currentStop?.destination?.id == s.id {
+              Button("到着・次へ") { m.advanceTrip() }.buttonStyle(.borderedProminent)
+            }
+          }
+          if m.tripIndex > 0, let plan = m.trip,
+             plan.stops.indices.contains(m.tripIndex - 1),
+             plan.stops[m.tripIndex - 1].point != nil,
+             plan.stops[m.tripIndex - 1].island == m.island {
+            Button("前の行き先を出発地点にする") {
+              m.chooseStop(m.tripIndex, previousOrigin: true, startNavigation: true)
+            }.buttonStyle(.bordered)
+          }
+        }
         Text(s.note.isEmpty ? "追加条件は不明" : s.note)
         Picker("移動方法", selection: $m.mode) {
           Text("徒歩").tag(1)
@@ -207,6 +236,21 @@ struct Home: View {
           }
         }
         Divider()
+        if s.id.hasPrefix("trip/") {
+          Text("目的地付近のWi-Fi候補（直線距離）").font(.headline)
+          ForEach(m.map?.nearby(s.p) ?? []) { wifi in
+            Button {
+              m.select(wifi)
+            } label: {
+              HStack {
+                Text(wifi.name)
+                Spacer()
+                Text(meters(wifi.p.d(s.p))).font(.caption)
+              }
+            }.buttonStyle(.bordered)
+          }
+          Text("Wi-Fiの利用可否・営業時間や施設への立ち入りは現地で確認。旅行の順番はそのままです。").font(.caption)
+        } else {
         Group {
           Text("住所　" + value(s.address))
           Text("営業時間　" + value(s.hours))
@@ -220,6 +264,7 @@ struct Home: View {
             Link("情報源　OpenStreetMap ↗", destination: url)
           }
         }.font(.subheadline).textSelection(.enabled)
+        }
       }.frame(maxWidth: .infinity, alignment: .leading)
     }
   }
@@ -433,6 +478,80 @@ struct SettingsView: View {
       }
       .navigationTitle("設定")
       .toolbar { Button("閉じる") { dismiss() } }
+    }
+  }
+}
+
+// Itineraries are imported from Files and never bundled into the public IPA.
+struct TripPanel: View {
+  @ObservedObject var m: Model
+  @Environment(\.dismiss) private var dismiss
+  @State private var importing = false
+  @State private var error = ""
+  var body: some View {
+    NavigationStack {
+      List {
+        Section {
+          Button("旅行のJSONを読み込む", systemImage: "square.and.arrow.down") { importing = true }
+          Text("ファイルに保存した旅行プランを読み込みます。予定と進捗は端末内のみ。座標が未確定の集合場所はナビしません。").font(.caption)
+          if !error.isEmpty { Text(error).foregroundStyle(.red) }
+        }
+        if let plan = m.trip {
+          Section(plan.title) {
+            Text("進捗 \(min(m.tripIndex, plan.stops.count))/\(plan.stops.count)")
+            if let stop = m.currentStop {
+              Text("次の行き先：\(stop.name)").font(.headline)
+              if stop.point != nil {
+                Button("次の行き先を地図に表示") {
+                  m.chooseStop(m.tripIndex)
+                  dismiss()
+                }.buttonStyle(.borderedProminent)
+              } else {
+                Text("集合場所は未確定。予約確認書を確認してください。").font(.caption).foregroundStyle(.orange)
+                Button("確認済み・次へ") { m.advanceTrip() }
+              }
+            } else { Text("すべての行き先を完了！") }
+          }
+          Section("訪問順（現地時刻の目安）") {
+            ForEach(plan.stops.indices, id: \.self) { i in
+              let s = plan.stops[i]
+              Button {
+                m.chooseStop(i)
+                dismiss()
+              } label: {
+                HStack(alignment: .top) {
+                  Image(systemName: i < m.tripIndex ? "checkmark.circle.fill" : i == m.tripIndex ? "location.circle.fill" : "circle")
+                    .foregroundStyle(i < m.tripIndex ? Color.green : Color.blue)
+                  VStack(alignment: .leading, spacing: 4) {
+                    Text("\(i+1). \(s.name)").font(.headline)
+                    Text(s.day + " " + s.time).font(.caption)
+                    if s.point == nil { Text("集合場所未確定").font(.caption).foregroundStyle(.orange) }
+                    if !s.note.isEmpty { Text(s.note).font(.caption).foregroundStyle(.secondary) }
+                  }
+                }
+              }.buttonStyle(.plain)
+            }
+          }
+          Section {
+            Button("最初からやり直す") { m.chooseStop(0) }
+          }
+        } else {
+          Section { Text("旅行プランがまだ読み込まれていません。") }
+        }
+      }
+      .navigationTitle("旅行の行き先")
+      .toolbar { Button("閉じる") { dismiss() } }
+      .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+        do {
+          let url = try result.get()
+          let scoped = url.startAccessingSecurityScopedResource()
+          defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+          let length = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+          guard length <= 1_000_000 else { throw CocoaError(.fileReadTooLarge) }
+          try m.importTrip(Data(contentsOf: url))
+          error = ""
+        } catch { self.error = "読み込みに失敗しました。対応する旅行JSONを選択してください。" }
+      }
     }
   }
 }

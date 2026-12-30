@@ -181,3 +181,48 @@ final class Atlas {
     return Route(pts: pts, turns: turns, length: length, gap: dg, startGap: ds)
   }
 }
+
+// Private, locally imported itinerary. Coordinates are optional for stops
+// whose meeting point is not confirmed; these are never routed blindly.
+struct TripStop: Codable, Identifiable {
+  let id, day, time, name, note: String
+  let island, mode: Int
+  let longitude, latitude: Double?
+  var point: P? {
+    guard let longitude, let latitude else { return nil }
+    return P(longitude, latitude)
+  }
+  var destination: Spot? {
+    guard let longitude, let latitude else { return nil }
+    return Spot(id: "trip/" + id, name: name, cat: "行き先", address: "", ssid: "",
+                hours: "", check: "", rule: "旅行予定", note: note, x: longitude, y: latitude)
+  }
+}
+struct TripPlan: Codable {
+  let title: String
+  let stops: [TripStop]
+  static func decode(_ data: Data) throws -> TripPlan {
+    guard data.count <= 1_000_000 else { throw CocoaError(.fileReadTooLarge) }
+    let plan = try JSONDecoder().decode(TripPlan.self, from: data)
+    guard !plan.title.isEmpty, plan.title.count <= 200, (1...200).contains(plan.stops.count),
+          Set(plan.stops.map(\.id)).count == plan.stops.count,
+          plan.stops.allSatisfy({ s in
+            !s.id.isEmpty && s.id.count <= 100 && !s.name.isEmpty && s.name.count <= 200 &&
+            s.day.count <= 100 && s.time.count <= 100 && s.note.count <= 1000 &&
+            (0...5).contains(s.island) && [1, 2, 4].contains(s.mode) &&
+            ((s.longitude == nil && s.latitude == nil) ||
+              (s.longitude.map { (-160.5 ... -154.5).contains($0) } == true &&
+               s.latitude.map { (18.8 ... 22.5).contains($0) } == true))
+          }) else { throw CocoaError(.fileReadCorruptFile) }
+    return plan
+  }
+  func next(after i: Int) -> Int { min(stops.count, max(0, i + 1)) }
+}
+extension Atlas {
+  func nearby(_ p: P, limit: Int = 5) -> [Spot] {
+    Array(data.spots.sorted { a,b in
+      let da = a.p.d(p), db = b.p.d(p)
+      return da == db ? a.id < b.id : da < db
+    }.prefix(max(0, limit)))
+  }
+}

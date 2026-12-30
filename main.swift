@@ -1,9 +1,17 @@
 import Foundation
 
 for i in 0...5 {
+  let started = Date()
   let map = try Atlas(Data(contentsOf: URL(fileURLWithPath: "App/Data/\(i).json")))
+  precondition(!map.graphReady)
   let s = map.data.spots[0]
+  let ready = Date()
+  let rect = CGRect(x:s.p.x-800,y:s.p.y-800,width:1600,height:1600)
+  precondition(map.visibleLines(rect).count == map.lines.filter { $0.box.intersects(rect) }.count)
+  print("map ready ms", Int(ready.timeIntervalSince(started)*1000), "visible",map.visibleLines(rect).count,"total",map.lines.count)
   print(i, s.name, map.adj.count)
+  precondition(map.graphReady)
+  print("graph lazy ms", Int(Date().timeIntervalSince(ready)*1000))
   for mode in [1, 2, 4] {
     let result = map.data.spots.compactMap { spot in Optional(spot.p) }.lazy.compactMap { p in
       map.route(P(m: p.x + 400, n: p.y + 300), p, mode)
@@ -46,3 +54,8 @@ let near = oahu.nearby(p)
 precondition(!near.isEmpty && near.count <= 5 && near.first!.p.d(p) == 0)
 precondition(zip(near, near.dropFirst()).allSatisfy { pair in pair.0.p.d(p) <= pair.1.p.d(p) })
 print("trip order, validation and nearby Wi-Fi tests passed")
+
+let enriched = try TripPlan.decode(Data(tripJSON.replacingOccurrences(of: "\"name\":\"First\"", with: "\"name\":\"First\",\"englishName\":\"First place\",\"address\":\"123 Test Street\"").utf8))
+precondition(trip.sameSchedule(as: enriched))
+precondition(enriched.stops[0].destination?.address == "123 Test Street")
+print("address enrichment and plan compatibility passed")

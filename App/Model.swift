@@ -69,10 +69,13 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     trip = plan
     tripIndex = 0
   }
-  func chooseStop(_ i: Int, previousOrigin: Bool = false, startNavigation: Bool = false) {
+  var selectedStop: TripStop? { trip?.stops.first { $0.destination?.id == selected?.id && selected != nil } }
+  func chooseStop(_ i: Int, previousOrigin: Bool = false, startNavigation: Bool = false, preview: Bool = false, recenter: Bool = true) {
     guard let trip, trip.stops.indices.contains(i) else { return }
-    if i != tripIndex { manual = nil; estimate = nil }
-    tripIndex = i
+    if !preview {
+      if i != tripIndex { manual = nil; estimate = nil }
+      tripIndex = i
+    }
     let stop = trip.stops[i]
     guard let destination = stop.destination else {
       clear()
@@ -81,12 +84,12 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
       return
     }
     let show = { [weak self] in
-      guard let self, self.tripIndex == i, self.trip?.stops.indices.contains(i) == true else { return }
+      guard let self, (preview || self.tripIndex == i), self.trip?.stops.indices.contains(i) == true else { return }
+      if self.selected?.id == destination.id && !previousOrigin && !startNavigation { return }
       self.clear()
       self.selected = destination
       self.mode = stop.mode
-      self.center = destination.p
-      self.scale = 0.35
+      if recenter { self.center = destination.p; self.scale = 0.35 }
       if previousOrigin, i > 0, trip.stops[i-1].island == stop.island,
          let p = trip.stops[i-1].point {
         self.manual = p
@@ -123,13 +126,14 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     gps.delegate = self
     gps.desiredAccuracy = kCLLocationAccuracyBest
     gps.headingFilter = 4
+    let bundled = Bundle.main.url(forResource: "InitialTrip", withExtension: "json").flatMap { try? Data(contentsOf: $0) }.flatMap { try? TripPlan.decode($0) }
     if let data = UserDefaults.standard.data(forKey: "tripPlan"),
        let saved = try? TripPlan.decode(data) {
-      trip = saved
+      if let bundled, saved.sameSchedule(as: bundled), saved.stops.contains(where: { $0.address == nil }) {
+        trip = bundled
+      } else { trip = saved }
       tripIndex = min(saved.stops.count, max(0, UserDefaults.standard.integer(forKey: "tripIndex")))
-    } else if let url = Bundle.main.url(forResource: "InitialTrip", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let bundled = try? TripPlan.decode(data) {
+    } else if let bundled {
       // Only a personalized, locally packaged IPA contains this optional resource.
       trip = bundled
       tripIndex = 0
@@ -200,11 +204,11 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     offRoute = false
     navAfterPicking = false
   }
-  func select(_ s: Spot) {
+  func select(_ s: Spot, recenter: Bool = true) {
+    if selected?.id == s.id { return }
     clear()
     selected = s
-    center = s.p
-    scale = 0.55
+    if recenter { center = s.p; scale = 0.55 }
     recent = Array(([s.id] + recent.filter { $0 != s.id }).prefix(30))
   }
   func calculate() {
@@ -258,7 +262,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     loadID = UUID()
     let id = loadID
     DispatchQueue.global(qos: .userInitiated).async {
-      let atlas = (try? Atlas(Data(contentsOf: file(i)))) ?? (try? Atlas(Data(contentsOf: base(i))))
+      let atlas = (try? Atlas(Data(contentsOf: file(i), options: .mappedIfSafe))) ?? (try? Atlas(Data(contentsOf: base(i), options: .mappedIfSafe)))
       DispatchQueue.main.async {
         if id == self.loadID {
           self.map = atlas

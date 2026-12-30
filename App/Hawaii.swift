@@ -15,6 +15,7 @@ struct Home: View {
   @State var tripPanel = false
   @State var onlyFree = false
   @State var collapsed = false
+  @State var taxi: TaxiCard?
   var matches: [Spot] {
     let a = (m.map?.data.spots ?? []).filter { s in
       (query.isEmpty
@@ -71,7 +72,7 @@ struct Home: View {
           if let s = m.selected { details(s) } else { search(spots) }
         }.padding().frame(width: 345).atlasGlass(RoundedRectangle(cornerRadius: 26)).padding(8)
       }
-      Chart(m: m, spots: spots)
+      Chart(m: m, spots: spots, revealDetails: { collapsed = false })
         .clipShape(RoundedRectangle(cornerRadius: 24))
         .overlay(alignment: .bottomTrailing) {
           Button { collapsed.toggle() } label: {
@@ -93,6 +94,7 @@ struct Home: View {
     .sheet(isPresented: $storage) { downloads }
     .sheet(isPresented: $settings) { SettingsView() }
     .sheet(isPresented: $tripPanel) { TripPanel(m: m) }
+    .fullScreenCover(item: $taxi) { card in TaxiAddressView(card: card) }
   }
   var location: some View {
     VStack(alignment: .leading, spacing: 7) {
@@ -192,6 +194,25 @@ struct Home: View {
         }
         Text(s.name).font(.title2.bold())
         Text(s.cat + " ・ " + s.rule).foregroundStyle(.teal)
+        if let stop = m.selectedStop {
+          Text("予定（ハワイ時間）  " + stop.day + " " + stop.time).font(.headline)
+          if let r = m.route {
+            Text("経路 残り " + meters(max(0,r.length-m.along)) +
+                 " / 最終道路端から " + meters(r.gap)).font(.headline)
+          } else if let p = m.manual ?? (m.weakFix ? nil : m.measured), p.d(s.p) < 180_000 {
+            Text("直線距離 " + meters(p.d(s.p))).font(.headline)
+          } else { Text("現在地未取得・距離不明").font(.caption).foregroundStyle(.secondary) }
+        }
+        Button {
+          taxi = TaxiCard(id:s.id,name:m.selectedStop?.englishName ?? s.name,
+                          address:m.selectedStop?.address ?? s.address,point:s.p)
+        } label: {
+          Label("住所・タクシー用（全画面）",systemImage:"car.fill")
+            .frame(maxWidth:.infinity)
+        }.buttonStyle(.borderedProminent)
+        if !s.address.isEmpty { Text(s.address).font(.subheadline).textSelection(.enabled) }
+        if let source = m.selectedStop?.addressSource, let url = URL(string:source),
+           url.scheme == "https" { Link("住所の確認元",destination:url).font(.caption) }
         if s.id.hasPrefix("trip/") {
           HStack {
             Button("行き先一覧") { tripPanel = true }
@@ -200,7 +221,7 @@ struct Home: View {
               Button("到着・次へ") { m.advanceTrip() }.buttonStyle(.borderedProminent)
             }
           }
-          if m.tripIndex > 0, let plan = m.trip,
+          if m.currentStop?.destination?.id == s.id, m.tripIndex > 0, let plan = m.trip,
              plan.stops.indices.contains(m.tripIndex - 1),
              plan.stops[m.tripIndex - 1].point != nil,
              plan.stops[m.tripIndex - 1].island == m.island {
@@ -530,8 +551,10 @@ struct TripPanel: View {
             ForEach(plan.stops.indices, id: \.self) { i in
               let s = plan.stops[i]
               Button {
-                m.chooseStop(i)
-                dismiss()
+                if s.point != nil {
+                  m.chooseStop(i, preview: true)
+                  dismiss()
+                }
               } label: {
                 HStack(alignment: .top) {
                   Image(systemName: i < m.tripIndex ? "checkmark.circle.fill" : i == m.tripIndex ? "location.circle.fill" : "circle")
@@ -543,7 +566,7 @@ struct TripPanel: View {
                     if !s.note.isEmpty { Text(s.note).font(.caption).foregroundStyle(.secondary) }
                   }
                 }
-              }.buttonStyle(.plain)
+              }.buttonStyle(.plain).disabled(s.point == nil)
             }
           }
           Section {
@@ -567,5 +590,40 @@ struct TripPanel: View {
         } catch { self.error = "読み込みに失敗しました。対応する旅行JSONを選択してください。" }
       }
     }
+  }
+}
+
+
+// High contrast, driver-facing card, completely offline.
+struct TaxiCard: Identifiable {
+  let id, name, address: String
+  let point: P
+}
+struct TaxiAddressView: View {
+  let card: TaxiCard
+  @Environment(\.dismiss) private var dismiss
+  var body: some View {
+    Button { dismiss() } label: {
+      VStack(spacing: 20) {
+        Spacer(minLength: 12)
+        Text(card.address.isEmpty ? "Destination / Please confirm with me" : "Please take me to:")
+          .font(.system(size:30,weight:.semibold)).minimumScaleFactor(0.45)
+        Text(card.name).font(.system(size:64,weight:.heavy)).minimumScaleFactor(0.30)
+          .multilineTextAlignment(.center)
+        if !card.address.isEmpty {
+          Text(card.address).font(.system(size:44,weight:.bold)).minimumScaleFactor(0.30)
+            .multilineTextAlignment(.center)
+        } else {
+          Text("Street address not confirmed. Please check the map pin.")
+            .font(.system(size:30,weight:.medium)).multilineTextAlignment(.center)
+        }
+        Text(String(format:"Map pin: %.5f, %.5f", card.point.y/111000+21, card.point.x/104000-158))
+          .font(.title2.monospacedDigit()).foregroundStyle(Color.black.opacity(0.7))
+        Spacer(minLength: 12)
+        Text("Tap anywhere to close / タップで閉じる").font(.headline)
+      }.padding(30).frame(maxWidth:.infinity,maxHeight:.infinity)
+        .foregroundStyle(Color.black).background(Color.white).contentShape(Rectangle())
+    }.buttonStyle(.plain).ignoresSafeArea().preferredColorScheme(.light)
+      .accessibilityHint("Tap to close")
   }
 }

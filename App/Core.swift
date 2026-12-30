@@ -48,7 +48,7 @@ struct Line {
   let pts: [P]
   let box: CGRect
   let name: String
-  let k: Int
+  let k, forward, backward: Int
 }
 struct Turn {
   let at: Double
@@ -77,28 +77,85 @@ struct Route {
     return (best, along)
   }
 }
+struct AtlasMetadata {
+  let date: String
+  let spots: [Spot]
+}
+private struct GridCell: Hashable { let x, y: Int }
 final class Atlas {
-  let data: Pack
-  var lines = [Line]()
-  var adj = [P: [Edge]]()
+  let data: AtlasMetadata
+  let lines: [Line]
+  private let cellSize = 1600.0
+  private var cells = [GridCell: [Int]]()
+  private var wide = [Int]()
+  private let graphLock = NSLock()
+  private var graph: [P: [Edge]]?
+  var graphReady: Bool {
+    graphLock.lock(); defer { graphLock.unlock() }
+    return graph != nil
+  }
+  var adj: [P: [Edge]] {
+    graphLock.lock(); defer { graphLock.unlock() }
+    if let graph { return graph }
+    var result = [P: [Edge]]()
+    for line in lines where line.forward != 0 {
+      for (u, v) in zip(line.pts, line.pts.dropFirst()) where u != v {
+        result[u, default: []].append(Edge(to: v, mask: line.forward, name: line.name))
+        result[v, default: []].append(Edge(to: u, mask: line.backward, name: line.name))
+      }
+    }
+    graph = result
+    return result
+  }
   init(_ raw: Data) throws {
-    data = try JSONDecoder().decode(Pack.self, from: raw)
-    for r in data.roads {
+    let pack = try JSONDecoder().decode(Pack.self, from: raw)
+    data = AtlasMetadata(date: pack.date, spots: pack.spots)
+    var prepared = [Line]()
+    prepared.reserveCapacity(pack.roads.count)
+    for r in pack.roads {
       let a = r.points
       guard let first = a.first else { continue }
-      var box = CGRect(x: first.x, y: first.y, width: 1, height: 1)
-      for p in a { box = box.union(CGRect(x: p.x, y: p.y, width: 1, height: 1)) }
-      lines.append(Line(pts: a, box: box, name: r.name, k: r.k))
-      if r.f == 0 { continue }
-      for (u, v) in zip(a, a.dropFirst()) where u != v {
-        adj[u, default: []].append(Edge(to: v, mask: r.f, name: r.name))
-        adj[v, default: []].append(Edge(to: u, mask: r.b, name: r.name))
+      var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+      for p in a {
+        minX = min(minX, p.x); maxX = max(maxX, p.x)
+        minY = min(minY, p.y); maxY = max(maxY, p.y)
       }
+      let box = CGRect(x: minX, y: minY, width: maxX-minX+1, height: maxY-minY+1)
+      prepared.append(Line(pts: a, box: box, name: r.name, k: r.k, forward: r.f, backward: r.b))
+    }
+    lines = prepared
+    for (i, line) in lines.enumerated() {
+      let (x0, x1, y0, y1) = gridBounds(line.box)
+      if (x1-x0+1) * (y1-y0+1) > 64 { wide.append(i); continue }
+      for x in x0...x1 { for y in y0...y1 {
+        cells[GridCell(x:x,y:y), default:[]].append(i)
+      }}
+    }
+  }
+  private func gridBounds(_ box: CGRect) -> (Int,Int,Int,Int) {
+    (Int(floor(box.minX/cellSize)), Int(floor(box.maxX/cellSize)),
+     Int(floor(box.minY/cellSize)), Int(floor(box.maxY/cellSize)))
+  }
+  func visibleLines(_ box: CGRect) -> [Line] {
+    guard !box.isNull, !box.isEmpty, box.minX.isFinite, box.maxX.isFinite,
+          box.minY.isFinite, box.maxY.isFinite else { return [] }
+    let (x0, x1, y0, y1) = gridBounds(box)
+    if (x1-x0+1) * (y1-y0+1) > 512 {
+      return lines.filter { $0.box.intersects(box) }
+    }
+    var indices = Set(wide)
+    for x in x0...x1 { for y in y0...y1 {
+      if let values = cells[GridCell(x:x,y:y)] { indices.formUnion(values) }
+    }}
+    return indices.sorted().compactMap { i in
+      let line = lines[i]
+      return line.box.intersects(box) ? line : nil
     }
   }
   func snap(_ p: P) -> P {
     var q = p
-    for l in lines
+    let area = CGRect(x:p.x-18,y:p.y-18,width:36,height:36)
+    for l in visibleLines(area)
     where l.k > 0 && l.box.insetBy(dx: -18, dy: -18).contains(CGPoint(x: p.x, y: p.y)) {
       for (a, b) in zip(l.pts, l.pts.dropFirst()) {
         let t = p.project(a, b)
@@ -108,6 +165,7 @@ final class Atlas {
     return q
   }
   func route(_ from: P, _ end: P, _ mode: Int) -> Route? {
+    let adj = self.adj
     var start = from
     var goal = end
     var ds = 1500.0
@@ -188,13 +246,14 @@ struct TripStop: Codable, Identifiable {
   let id, day, time, name, note: String
   let island, mode: Int
   let longitude, latitude: Double?
+  let englishName, address, addressSource: String?
   var point: P? {
     guard let longitude, let latitude else { return nil }
     return P(longitude, latitude)
   }
   var destination: Spot? {
     guard let longitude, let latitude else { return nil }
-    return Spot(id: "trip/" + id, name: name, cat: "行き先", address: "", ssid: "",
+    return Spot(id: "trip/" + id, name: name, cat: "行き先", address: address ?? "", ssid: "",
                 hours: "", check: "", rule: "旅行予定", note: note, x: longitude, y: latitude)
   }
 }
@@ -209,12 +268,23 @@ struct TripPlan: Codable {
           plan.stops.allSatisfy({ s in
             !s.id.isEmpty && s.id.count <= 100 && !s.name.isEmpty && s.name.count <= 200 &&
             s.day.count <= 100 && s.time.count <= 100 && s.note.count <= 1000 &&
+            (s.englishName?.count ?? 0) <= 300 && (s.address?.count ?? 0) <= 500 &&
+            (s.addressSource?.count ?? 0) <= 500 &&
             (0...5).contains(s.island) && [1, 2, 4].contains(s.mode) &&
             ((s.longitude == nil && s.latitude == nil) ||
               (s.longitude.map { (-160.5 ... -154.5).contains($0) } == true &&
                s.latitude.map { (18.8 ... 22.5).contains($0) } == true))
           }) else { throw CocoaError(.fileReadCorruptFile) }
     return plan
+  }
+  // Keep existing progress when enriching an identical bundled itinerary.
+  func sameSchedule(as other: TripPlan) -> Bool {
+    title == other.title && stops.count == other.stops.count &&
+      zip(stops, other.stops).allSatisfy { a,b in
+        a.id == b.id && a.name == b.name && a.day == b.day && a.time == b.time &&
+        a.note == b.note && a.mode == b.mode && a.island == b.island &&
+        a.longitude == b.longitude && a.latitude == b.latitude
+      }
   }
   func next(after i: Int) -> Int { min(stops.count, max(0, i + 1)) }
 }

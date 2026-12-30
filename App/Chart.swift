@@ -4,6 +4,7 @@ import SwiftUI
 struct Chart: View {
   @ObservedObject var m: Model
   let spots: [Spot]
+  var revealDetails: () -> Void = {}
   @GestureState var drag = CGSize.zero
   @GestureState var zoom: CGFloat = 1
   @Environment(\.colorScheme) var scheme
@@ -31,7 +32,7 @@ struct Chart: View {
             return path
           }
           var labels = [String: CGPoint]()
-          for l in m.map?.lines ?? [] where l.box.intersects(bounds) {
+          for l in m.map?.visibleLines(bounds) ?? [] {
             if l.k == 0 {
               ctx.fill(
                 line(l.pts),
@@ -77,16 +78,11 @@ struct Chart: View {
           Image(systemName: "location.circle.fill").font(.largeTitle).foregroundStyle(.orange)
             .position(screen(p))
         }
-        if !m.picking, let stop = m.currentStop, stop.island == m.island, let p = stop.point {
-          Button { m.chooseStop(m.tripIndex) } label: {
-            Image(systemName: "mappin.circle.fill").font(.system(size: 36)).foregroundStyle(.white, .orange)
-              .shadow(radius: 3)
-          }.accessibilityLabel(stop.name).position(screen(p))
-        }
         if !m.picking {
           ForEach(pins) { s in
             Button {
-              m.select(s)
+              m.select(s, recenter: false)
+              revealDetails()
             } label: {
               Image(systemName: "wifi").font(.headline).foregroundStyle(.white).frame(
                 width: 34, height: 34
@@ -94,6 +90,48 @@ struct Chart: View {
               .background(m.selected?.id == s.id ? Color.orange : Color.teal, in: Circle())
               .overlay(Circle().stroke(.white, lineWidth: 2)).shadow(radius: 3).padding(5)
             }.accessibilityLabel(s.name).position(screen(s.p))
+          }
+        }
+        // Destination pins are rendered above Wi-Fi badges. Only the selected
+        // or next stop is shown at duplicate coordinates.
+        if !m.picking, let plan = m.trip {
+          let visible = plan.stops.indices.filter { i in
+            let stop = plan.stops[i]
+            guard stop.island == m.island, let p = stop.point else { return false }
+            return bounds.contains(CGPoint(x:p.x,y:p.y))
+          }
+          let priority = visible.sorted { a,b in
+            let pa = a == m.tripIndex ? -2 : (plan.stops[a].destination?.id == m.selected?.id ? -1 : a)
+            let pb = b == m.tripIndex ? -2 : (plan.stops[b].destination?.id == m.selected?.id ? -1 : b)
+            return pa < pb
+          }
+          let distinct = priority.reduce(into: [Int]()) { result, i in
+            guard let point = plan.stops[i].point else { return }
+            if !result.contains(where: { j in
+              guard let other = plan.stops[j].point else { return false }
+              return point.d(other) * z < 34
+            }) { result.append(i) }
+          }
+          ForEach(distinct, id: \.self) { i in
+            let stop = plan.stops[i]
+            if let point = stop.point {
+              Button {
+                m.chooseStop(i, preview: true, recenter: false)
+                revealDetails()
+              } label: {
+                VStack(spacing: 0) {
+                  Text("\(i+1)").font(.system(size: 15, weight: .heavy))
+                    .foregroundStyle(.white).frame(width: 33,height: 33)
+                    .background(i == m.tripIndex ? Color.orange : Color.blue, in: Circle())
+                    .overlay(Circle().stroke(.white,lineWidth: 2))
+                  Image(systemName:"triangle.fill").font(.system(size:12)).rotationEffect(.degrees(180))
+                    .foregroundStyle(i == m.tripIndex ? Color.orange : Color.blue).offset(y:-3)
+                }.frame(width:44,height:48).contentShape(Rectangle()).shadow(radius:2)
+              }.buttonStyle(.plain)
+              .accessibilityLabel("\(i+1) \(stop.name)")
+              .position(CGPoint(x:screen(point).x,y:screen(point).y-20))
+              .zIndex(5)
+            }
           }
         }
       }.clipped().contentShape(Rectangle())
@@ -108,14 +146,16 @@ struct Chart: View {
             m.scale = max(0.001, min(6, m.scale * v))
           }
         )
-        .onTapGesture { p in
+        .overlay {
           if m.picking {
-            let start = m.navAfterPicking
-            m.clear()
-            m.awaitingCenter = false
-            m.manual = world(p)
-            m.picking = false
-            if start { m.calculate() }
+            Color.clear.contentShape(Rectangle()).onTapGesture { p in
+              let start = m.navAfterPicking
+              m.clear()
+              m.awaitingCenter = false
+              m.manual = world(p)
+              m.picking = false
+              if start { m.calculate() }
+            }
           }
         }
         .overlay(alignment: .topTrailing) {

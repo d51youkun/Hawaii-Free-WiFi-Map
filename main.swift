@@ -10,6 +10,11 @@ for i in 0...5 {
     }.first
     guard let r = result else { fatalError("no route \(i) \(mode)") }
     precondition(abs(r.progress(r.pts.last!).along - r.length) < 1)
+    precondition(r.guideIndex(along: 0) == 0)
+    precondition(r.guideIndex(along: r.length + 20) == r.turns.count - 1)
+    for t in r.turns {
+      precondition(r.turns.indices.contains(r.guideIndex(along: t.at)))
+    }
     print(mode, r.length, r.turns.count)
   }
 }

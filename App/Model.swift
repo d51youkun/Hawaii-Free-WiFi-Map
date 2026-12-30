@@ -1,4 +1,3 @@
-import AVFoundation
 import CoreLocation
 import CoreMotion
 import SwiftUI
@@ -23,7 +22,7 @@ func size(_ url: URL) -> String {
 }
 
 final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
-  let gps = CLLocationManager(), steps = CMPedometer(), voice = AVSpeechSynthesizer()
+  let gps = CLLocationManager(), steps = CMPedometer()
   @Published var island = 0
   @Published var mode = 1
   @Published var center = centers[0]
@@ -37,6 +36,8 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   @Published var route: Route?
   @Published var message = ""
   @Published var next = 0
+  @Published var along = 0.0
+  @Published var offRoute = false
   @Published var picking = false
   @Published var busy = false
   @Published var download: Int?
@@ -53,7 +54,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   var origin: P? { manual ?? estimate ?? measured }
   var weakFix: Bool {
     guard let f = fix else { return true }
-    return f.horizontalAccuracy > 65 || -f.timestamp.timeIntervalSinceNow > 20
+    return f.horizontalAccuracy < 0 || f.horizontalAccuracy > 65 || -f.timestamp.timeIntervalSinceNow > 20
   }
   override init() {
     super.init()
@@ -63,6 +64,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     load(0)
   }
   var awaitingCenter = false
+  var navAfterPicking = false
   func locate() {
     awaitingCenter = true
     gps.requestWhenInUseAuthorization()
@@ -107,21 +109,13 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     drift = 0
     guard manual == nil, !weakFix, let p = measured, let r = route else { return }
     let v = r.progress(p)
-    if v.offset > max(45, f.horizontalAccuracy * 1.6) {
+    offRoute = v.offset > max(45, f.horizontalAccuracy * 1.6)
+    if offRoute {
       if Date().timeIntervalSince(lastRun) > 20 && !busy { calculate() }
       return
     }
-    if next < r.turns.count && r.turns[next].at - v.along < 25 {
-      while next + 1 < r.turns.count && r.turns[next].at < v.along - 25 { next += 1 }
-      guard r.turns[next].at - v.along < 25 else { return }
-      speak(r.turns[next].text)
-      next += 1
-    }
-  }
-  func speak(_ s: String) {
-    let u = AVSpeechUtterance(string: s)
-    u.voice = AVSpeechSynthesisVoice(language: "ja-JP")
-    voice.speak(u)
+    along = max(0, min(r.length, v.along))
+    next = r.guideIndex(along: along)
   }
   func clear() {
     generation = UUID()
@@ -129,7 +123,9 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     route = nil
     message = ""
     next = 0
-    voice.stopSpeaking(at: .immediate)
+    along = 0
+    offRoute = false
+    navAfterPicking = false
   }
   func select(_ s: Spot) {
     clear()
@@ -141,6 +137,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   func calculate() {
     guard let p = origin, let map, let s = selected else {
       picking = true
+      navAfterPicking = selected != nil && map != nil
       return
     }
     clear()
@@ -160,8 +157,8 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
         self.center = P(m: (p.x + s.p.x) / 2, n: (p.y + s.p.y) / 2)
         self.scale = max(0.002, min(1, 390 / max(1, r.length)))
-        self.speak(r.turns[0].text)
-        self.next = 1
+        self.next = 0
+        self.along = 0
       }
     }
   }

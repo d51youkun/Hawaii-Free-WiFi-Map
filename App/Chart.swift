@@ -104,14 +104,18 @@ struct Chart: View {
         )
         .onTapGesture { p in
           if m.picking {
+            let start = m.navAfterPicking
             m.clear()
             m.awaitingCenter = false
             m.manual = world(p)
             m.picking = false
+            if start { m.calculate() }
           }
         }
         .overlay(alignment: .topTrailing) {
-          VStack(spacing: 16) {
+          VStack(alignment: .trailing, spacing: 12) {
+            DualClock().padding(12).atlasGlass(RoundedRectangle(cornerRadius: 22))
+            VStack(spacing: 16) {
             Image(systemName: "location.north.fill").rotationEffect(.radians(m.heading ?? 0))
               .foregroundStyle(.red)
             Text(m.heading.map { "\(Int($0*180/Double.pi))°" } ?? "方位不明").font(.caption)
@@ -134,18 +138,17 @@ struct Chart: View {
                 m.scale = 0.84 * min(g.size.width / box.width, g.size.height / box.height)
               }
             }
-          }.labelStyle(.iconOnly).font(.title3).padding().background(
-            .regularMaterial, in: RoundedRectangle(cornerRadius: 20)
-          ).padding()
+            }.labelStyle(.iconOnly).font(.title3).padding()
+              .atlasGlass(RoundedRectangle(cornerRadius: 22))
+          }.padding()
         }
         .overlay(alignment: .bottomLeading) {
-          Text("© OpenStreetMap contributors · ODbL 1.0").font(.caption).padding(8).background(
-            .regularMaterial, in: Capsule()
-          ).padding()
+          Text("© OpenStreetMap contributors · ODbL 1.0").font(.caption).padding(8)
+            .atlasGlass(Capsule()).padding()
         }
         .overlay(alignment: .topLeading) {
           if m.picking {
-            Text("地図をタップして出発地を指定").padding().background(.regularMaterial, in: Capsule()).padding()
+            Text("地図をタップして出発地を指定").padding().atlasGlass(Capsule()).padding()
           } else if m.map == nil {
             ProgressView().padding()
           }

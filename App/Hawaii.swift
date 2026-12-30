@@ -10,6 +10,7 @@ struct Home: View {
   @State var cat = "すべて"
   @State var filter = 0
   @State var storage = false
+  @State var settings = false
   @State var onlyFree = false
   @State var collapsed = false
   var matches: [Spot] {
@@ -36,6 +37,7 @@ struct Home: View {
             Image(systemName: "wifi.circle.fill").foregroundStyle(.teal).font(.largeTitle)
             Text("Hawaii Wi-Fi").font(.title2.bold())
             Spacer()
+            Button("設定", systemImage: "gearshape.fill") { settings = true }.labelStyle(.iconOnly).font(.title2)
             Button("保存と出典", systemImage: "arrow.down.circle") { storage = true }.labelStyle(
               .iconOnly
             ).font(.title2)
@@ -56,14 +58,29 @@ struct Home: View {
           if !m.message.isEmpty { Text(m.message).foregroundStyle(.orange) }
           Divider()
           if let s = m.selected { details(s) } else { search(spots) }
-        }.padding().frame(width: 345).background(.regularMaterial)
+        }.padding().frame(width: 345).atlasGlass(RoundedRectangle(cornerRadius: 26)).padding(8)
       }
-      Chart(m: m, spots: spots).overlay(alignment: .bottomTrailing) {
-        Button("一覧", systemImage: "sidebar.left") { collapsed.toggle() }.buttonStyle(
-          .borderedProminent
-        ).padding()
-      }
-    }.sheet(isPresented: $storage) { downloads }
+      Chart(m: m, spots: spots)
+        .clipShape(RoundedRectangle(cornerRadius: 24))
+        .overlay(alignment: .bottomTrailing) {
+          Button { collapsed.toggle() } label: {
+            Label("一覧", systemImage: "sidebar.left").font(.headline).padding(12)
+          }.buttonStyle(.plain).atlasGlass(Capsule()).padding()
+        }
+        .overlay(alignment: .bottom) {
+          if let r = m.route {
+            NavigationCard(m: m, route: r)
+              .padding(.horizontal, 16).padding(.bottom, 65)
+          }
+        }
+        .padding(8)
+    }
+    .background {
+      LinearGradient(colors: [Color.teal.opacity(0.20), Color.blue.opacity(0.17), Color.clear],
+                     startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
+    }
+    .sheet(isPresented: $storage) { downloads }
+    .sheet(isPresented: $settings) { SettingsView() }
   }
   var location: some View {
     VStack(alignment: .leading, spacing: 7) {
@@ -92,7 +109,10 @@ struct Home: View {
           m.locate()
           if let p = m.measured { m.center = p }
         }
-        Button(m.picking ? "キャンセル" : "地図で補正") { m.picking.toggle() }
+        Button(m.picking ? "キャンセル" : "地図で補正") {
+          m.navAfterPicking = false
+          m.picking.toggle()
+        }
       }.buttonStyle(.bordered).font(.subheadline)
     }
   }
@@ -167,7 +187,7 @@ struct Home: View {
           Text("自転車").tag(4)
         }
         .pickerStyle(.segmented).onChange(of: m.mode) { _, _ in m.clear() }
-        Button(m.busy ? "計算中…" : m.origin == nil ? "出発地を指定" : "経路を検索・音声案内") { m.calculate() }
+        Button(m.busy ? "計算中…" : m.origin == nil ? "地図で出発地を指定" : "ナビ開始（文字のみ）") { m.calculate() }
           .buttonStyle(.borderedProminent).disabled(m.busy)
         if let r = m.route {
           Text(
@@ -178,10 +198,11 @@ struct Home: View {
           Button("案内を終了") { m.clear() }
           ForEach(r.turns.indices, id: \.self) { i in
             let t = r.turns[i]
-            Button {
-              m.speak(t.text)
-            } label: {
+            HStack(alignment: .top) {
+              Image(systemName: i == m.next ? "arrow.right.circle.fill" : "circle")
+                .foregroundStyle(i == m.next ? Color.blue : Color.secondary)
               Text(meters(t.at) + "　" + t.text)
+              Spacer(minLength: 0)
             }.fontWeight(i == m.next ? .bold : .regular)
           }
         }
@@ -238,6 +259,180 @@ struct Home: View {
           Text("道路網・施設情報は不完全です。完全無料はOSM登録情報に基づき、現地での利用を保証しません。Wi-Fiモデルでは位置を取得できない場合があります。")
         }
       }.navigationTitle("オフライン地図").toolbar { Button("閉じる") { storage = false } }
+    }
+  }
+}
+
+// Native Liquid Glass where supported, with a material fallback on earlier iPadOS.
+extension View {
+  @ViewBuilder func atlasGlass<S: Shape>(_ shape: S) -> some View {
+    if #available(iOS 26.0, *) {
+      self.glassEffect(.regular, in: shape)
+    } else {
+      self.background(.regularMaterial, in: shape)
+    }
+  }
+}
+
+struct DualClock: View {
+  static func time(_ date: Date, _ zone: String) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "ja_JP")
+    formatter.timeZone = TimeZone(identifier: zone)!
+    formatter.dateFormat = "M/d HH:mm"
+    return formatter.string(from: date)
+  }
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 30)) { context in
+      VStack(alignment: .leading, spacing: 5) {
+        clockRow("ハワイ", Self.time(context.date, "Pacific/Honolulu"))
+        clockRow("日本", Self.time(context.date, "Asia/Tokyo"))
+      }
+      .font(.caption.weight(.semibold)).monospacedDigit()
+      .accessibilityElement(children: .combine)
+    }
+  }
+  func clockRow(_ name: String, _ value: String) -> some View {
+    HStack(spacing: 7) {
+      Text(name).foregroundStyle(.secondary)
+      Text(value).foregroundStyle(.primary)
+    }
+  }
+}
+
+struct NavigationCard: View {
+  @ObservedObject var m: Model
+  let route: Route
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 1)) { _ in
+      VStack(alignment: .leading, spacing: 5) {
+        HStack {
+          Label("文字ナビ", systemImage: "location.north.line")
+            .font(.caption.bold()).foregroundStyle(.blue)
+          Spacer()
+          Text("残り " + meters(max(0, route.length - m.along))).font(.caption.bold())
+        }
+        if m.manual != nil {
+          Text("指定した出発地からの経路・自動追跡なし").font(.caption).foregroundStyle(.orange)
+        } else if m.weakFix {
+          Text("位置の精度不足・自動案内を保留").font(.caption).foregroundStyle(.orange)
+        } else if m.offRoute {
+          Text("経路から外れました。再探索を待っています").font(.caption).foregroundStyle(.orange)
+        }
+        if !route.turns.isEmpty {
+          let t = route.turns[min(m.next, route.turns.count - 1)]
+          Text(t.text).font(.headline)
+          if t.at > m.along + 10 {
+            Text(meters(t.at - m.along) + " 先").font(.subheadline)
+          }
+        }
+        Text("道路端から目的地まで " + meters(route.gap) + " は案内外。現地標識を優先。")
+          .font(.caption2).foregroundStyle(.secondary)
+      }.padding(14).frame(maxWidth: 420, alignment: .leading)
+        .atlasGlass(RoundedRectangle(cornerRadius: 24))
+    }
+  }
+}
+
+// Separate one-shot diagnostic manager: it never resets a route or uploads a fix.
+final class LocationCheck: NSObject, ObservableObject, CLLocationManagerDelegate {
+  private let manager = CLLocationManager()
+  @Published var authorization: CLAuthorizationStatus = .notDetermined
+  @Published var precision: CLAccuracyAuthorization = .reducedAccuracy
+  @Published var fix: CLLocation?
+  @Published var state = "未検証"
+  private var waiting = false
+  override init() {
+    super.init()
+    manager.delegate = self
+    manager.desiredAccuracy = kCLLocationAccuracyBest
+    authorization = manager.authorizationStatus
+    precision = manager.accuracyAuthorization
+  }
+  var permissionText: String {
+    switch authorization {
+    case .notDetermined: return "未許可"
+    case .restricted: return "制限あり"
+    case .denied: return "拒否"
+    case .authorizedAlways, .authorizedWhenInUse: return "許可済み"
+    @unknown default: return "不明"
+    }
+  }
+  func run() {
+    fix = nil
+    waiting = true
+    state = "位置情報を取得中…"
+    authorization = manager.authorizationStatus
+    precision = manager.accuracyAuthorization
+    if authorization == .notDetermined {
+      manager.requestWhenInUseAuthorization()
+    } else {
+      requestFix()
+    }
+  }
+  private func requestFix() {
+    guard waiting else { return }
+    if authorization == .authorizedAlways || authorization == .authorizedWhenInUse {
+      waiting = false
+      manager.requestLocation()
+    } else if authorization != .notDetermined {
+      waiting = false
+      state = "位置情報の権限がありません。iPadの設定で許可してください。"
+    }
+  }
+  func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+    authorization = manager.authorizationStatus
+    precision = manager.accuracyAuthorization
+    requestFix()
+  }
+  func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+    guard let location = locations.last, location.horizontalAccuracy >= 0 else {
+      state = "有効な測位結果がありません"
+      return
+    }
+    fix = location
+    let age = -location.timestamp.timeIntervalSinceNow
+    state = age <= 20 && location.horizontalAccuracy <= 65
+      ? "測位成功（案内精度の目安を達成）" : "測位結果あり（精度不足または古い結果）"
+  }
+  func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+    waiting = false
+    state = "測位できません: " + error.localizedDescription
+  }
+}
+
+struct SettingsView: View {
+  @Environment(\.dismiss) private var dismiss
+  @StateObject private var check = LocationCheck()
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("位置情報の検証") {
+          LabeledContent("権限", value: check.permissionText)
+          LabeledContent("精度の許可", value: check.precision == .fullAccuracy ? "正確な位置情報" : "おおよその位置情報")
+          Button("現在地を検証", systemImage: "location.viewfinder") { check.run() }
+          Text(check.state).foregroundStyle(.secondary)
+          if let f = check.fix {
+            LabeledContent("緯度", value: String(format: "%.6f", f.coordinate.latitude))
+            LabeledContent("経度", value: String(format: "%.6f", f.coordinate.longitude))
+            LabeledContent("水平精度", value: String(format: "±%.0f m", f.horizontalAccuracy))
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+              LabeledContent("取得時刻", value: f.timestamp.formatted(date: .omitted, time: .standard) + " / " + String(max(0, Int(-f.timestamp.timeIntervalSinceNow))) + "秒前")
+            }
+          }
+          Text("位置データは端末内でのみ使用します。Wi-Fiモデルではオフライン時の測位ができない場合があります。測位できなければ地図で出発地を指定できます。")
+            .font(.footnote)
+        }
+        Section("ナビ") {
+          LabeledContent("案内", value: "文字のみ（音声なし）")
+          Text("全6島の同梱道路データで経路を検索。地図の出発地指定にも対応。道路規制・現地標識を優先してください。")
+        }
+        Section("時刻") {
+          Text("地図右上にハワイと日本の時刻を表示します。端末の時刻設定が変更されても、各地域のタイムゾーンで表示します。")
+        }
+      }
+      .navigationTitle("設定")
+      .toolbar { Button("閉じる") { dismiss() } }
     }
   }
 }

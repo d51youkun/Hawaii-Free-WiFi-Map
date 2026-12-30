@@ -56,6 +56,12 @@ struct Turn {
 }
 struct Route {
   let pts: [P], turns: [Turn], length: Double, gap: Double, startGap: Double
+  // Keep the upcoming instruction visible until the turn is passed.
+  func guideIndex(along: Double) -> Int {
+    guard !turns.isEmpty else { return 0 }
+    if along <= 8 { return 0 }
+    return turns.firstIndex(where: { $0.at >= along - 8 && $0.at > 0 }) ?? turns.count - 1
+  }
   func progress(_ p: P) -> (offset: Double, along: Double) {
     var best = Double.infinity
     var total = 0.0

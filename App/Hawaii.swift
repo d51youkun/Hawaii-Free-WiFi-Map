@@ -482,18 +482,32 @@ struct SettingsView: View {
   }
 }
 
-// Itineraries are imported from Files and never bundled into the public IPA.
+// Public builds have no personal itinerary; private packages can carry InitialTrip.json.
 struct TripPanel: View {
   @ObservedObject var m: Model
   @Environment(\.dismiss) private var dismiss
   @State private var importing = false
+  @State private var showPaste = false
+  @State private var pastedJSON = ""
   @State private var error = ""
   var body: some View {
     NavigationStack {
       List {
         Section {
           Button("旅行のJSONを読み込む", systemImage: "square.and.arrow.down") { importing = true }
-          Text("ファイルに保存した旅行プランを読み込みます。予定と進捗は端末内のみ。座標が未確定の集合場所はナビしません。").font(.caption)
+          Button("JSONを貼り付けて読み込む", systemImage: "doc.on.clipboard") { showPaste.toggle() }
+          if showPaste {
+            TextEditor(text: $pastedJSON).font(.system(.caption, design: .monospaced)).frame(minHeight: 100)
+            Button("貼り付けたJSONを登録") {
+              do {
+                try m.importTrip(Data(pastedJSON.utf8))
+                pastedJSON = ""
+                showPaste = false
+                error = ""
+              } catch { self.error = "JSONの形式が正しくありません。" }
+            }.disabled(pastedJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          }
+          Text("予定と進捗は端末内のみ。ファイルを選べない場合はJSONを貼り付けて登録できます。").font(.caption)
           if !error.isEmpty { Text(error).foregroundStyle(.red) }
         }
         if let plan = m.trip {

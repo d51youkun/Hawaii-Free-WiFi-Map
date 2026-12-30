@@ -127,6 +127,12 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
        let saved = try? TripPlan.decode(data) {
       trip = saved
       tripIndex = min(saved.stops.count, max(0, UserDefaults.standard.integer(forKey: "tripIndex")))
+    } else if let url = Bundle.main.url(forResource: "InitialTrip", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let bundled = try? TripPlan.decode(data) {
+      // Only a personalized, locally packaged IPA contains this optional resource.
+      trip = bundled
+      tripIndex = 0
     }
     load(currentStop?.island ?? 0)
   }

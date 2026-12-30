@@ -7,7 +7,7 @@ permissions:
   contents: write
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Test routes on all six islands
@@ -18,8 +18,11 @@ jobs:
           xcodebuild -project Hawaii.xcodeproj -target Hawaii -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO REPOSITORY="$GITHUB_REPOSITORY" CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/Payload" build
           cd "$RUNNER_TEMP"
           test -x Payload/Hawaii.app/Hawaii
+          test "$(plutil -extract UIDeviceFamily.0 raw -o - Payload/Hawaii.app/Info.plist)" = 2
+          if plutil -extract UIDeviceFamily.1 raw -o - Payload/Hawaii.app/Info.plist 2>/dev/null; then exit 1; fi
           for i in 0 1 2 3 4 5; do test -s "Payload/Hawaii.app/$i.json"; done
           /usr/bin/zip -qry "$GITHUB_WORKSPACE/Hawaii-unsigned.ipa" Payload/Hawaii.app
+          unzip -tq "$GITHUB_WORKSPACE/Hawaii-unsigned.ipa"
       - name: Publish directly to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}

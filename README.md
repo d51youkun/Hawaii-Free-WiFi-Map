@@ -4,7 +4,7 @@ iPadOS 17 以上、SwiftUI。Hawaii.xcodeproj を開き、Hawaii ターゲット
 
 ## ビルドと配布
 
-公開 GitHub リポジトリの main に配置すると .github/workflows/release.yml が macos-15 で実データの経路テストと iphoneos ビルドを実行します。成功時に未署名の Hawaii-unsigned.ipa を gh release create で直接添付します。Actions artifact は使用しません。署名とプロビジョニングなしでは通常の実機に直接インストールできません。
+公開 GitHub リポジトリの main に配置すると .github/workflows/release.yml が macos-latest で実データの経路テストと iphoneos ビルドを実行します。iPad 専用の端末指定と ZIP の整合性を検査し、未署名の Hawaii-unsigned.ipa を gh release create で直接添付します。Actions artifact は使用しません。署名とプロビジョニングなしでは通常の実機に直接インストールできません。
 
 ## 地図とデータ
 

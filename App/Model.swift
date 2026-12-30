@@ -2,6 +2,7 @@ import CoreLocation
 import CoreMotion
 import SwiftUI
 import UIKit
+import Network
 
 let islands = ["オアフ島", "マウイ島", "ハワイ島", "カウアイ島", "モロカイ島", "ラナイ島"]
 let centers = [
@@ -40,7 +41,33 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   private var requestedPermission = false
   private var tracking = false
   private var hasStarted = false
-  private var motionRequested = false
+  private var motionRequested = true
+  private var lastReliableFix: CLLocation?
+  private let wifiMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+  @Published var wifiAvailable: Bool?
+  var wifiText: String {
+    wifiAvailable.map { $0 ? "Wi-Fi経路あり" : "Wi-Fi経路なし" } ?? "Wi-Fi経路を確認中"
+  }
+  var motionText: String {
+    guard CMPedometer.isStepCountingAvailable() else { return "歩数センサー非対応" }
+    switch CMPedometer.authorizationStatus() {
+    case .authorized: return "歩数利用許可済み"
+    case .denied, .restricted: return "歩数利用未許可（iPad設定を確認）"
+    case .notDetermined: return "歩数利用の許可待ち"
+    @unknown default: return "歩数利用の許可状態不明"
+    }
+  }
+  var activeEstimate: P? {
+    guard weakFix, let anchor = lastReliableFix, -anchor.timestamp.timeIntervalSinceNow <= 120 else { return nil }
+    return estimate
+  }
+  var positionSource: String {
+    if manual != nil { return "手動指定（自動追跡なし）" }
+    if activeEstimate != nil { return "歩数・方位で補完中（推定位置）" }
+    if fix != nil && !weakFix { return "iPadOSの標準測位（Wi-Fi・GPS等）" }
+    if fix != nil { return "おおよそ・古い測位結果（案内保留）" }
+    return "現在地未取得"
+  }
   var permissionText: String {
     switch permission {
     case .notDetermined: return "未許可"
@@ -51,6 +78,9 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
   }
   var bearing: Double? {
+    if activeEstimate != nil, -headingTime.timeIntervalSinceNow <= 10 {
+      return heading.map { $0 * 180 / Double.pi }
+    }
     guard let fix, !weakFix else { return nil }
     return markerBearing(course: fix.course, courseAccuracy: fix.courseAccuracy, speed: fix.speed,
       fixAge: -fix.timestamp.timeIntervalSinceNow,
@@ -142,7 +172,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   }
   var generation = UUID(), loadID = UUID(), lastRun = Date.distantPast, lastStep = 0, drift = 0.0
   var measured: P? { fix.map { P($0.coordinate.longitude, $0.coordinate.latitude) } }
-  var origin: P? { manual ?? estimate ?? measured }
+  var origin: P? { manual ?? activeEstimate ?? measured }
   var weakFix: Bool {
     guard let f = fix else { return true }
     return f.horizontalAccuracy < 0 || f.horizontalAccuracy > 65 || -f.timestamp.timeIntervalSinceNow > 20
@@ -157,6 +187,11 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     gps.pausesLocationUpdatesAutomatically = false
     permission = gps.authorizationStatus
     precision = gps.accuracyAuthorization
+    wifiMonitor.pathUpdateHandler = { [weak self] path in
+      let available = path.status == .satisfied && path.usesInterfaceType(.wifi)
+      DispatchQueue.main.async { self?.wifiAvailable = available }
+    }
+    wifiMonitor.start(queue: DispatchQueue(label: "org.islandatlas.wifi-path"))
     let bundled = Bundle.main.url(forResource: "InitialTrip", withExtension: "json").flatMap { try? Data(contentsOf: $0) }.flatMap { try? TripPlan.decode($0) }
     if let data = UserDefaults.standard.data(forKey: "tripPlan"),
        let saved = try? TripPlan.decode(data) {
@@ -171,6 +206,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
     load(currentStop?.island ?? 0)
   }
+  deinit { wifiMonitor.cancel() }
   var awaitingCenter = false
   var navAfterPicking = false
   // The foreground permission belongs to the installed host (AppNext when
@@ -245,6 +281,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     case .denied, .restricted:
       stopTracking()
       fix = nil
+      lastReliableFix = nil
       heading = nil
       estimate = nil
       locationStatus = "位置情報を許可できません。iPad設定でAppNext（または地図アプリ）の位置情報を確認してください。"
@@ -259,12 +296,16 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   func walk(_ n: Int) {
     let d = Double(max(0, n - lastStep)) * 0.72
     lastStep = n
-    guard d > 0, manual == nil, mode == 1, let f = fix, -f.timestamp.timeIntervalSinceNow > 8,
-      -f.timestamp.timeIntervalSinceNow < 120, drift + d < 90, let p = origin, let h = heading, -headingTime.timeIntervalSinceNow <= 10,
-      let map
+    // A valid system fix always wins, including satellite fixes without Wi-Fi.
+    // Do not reset the anchor on an imprecise Wi-Fi/cellular result.
+    guard weakFix, manual == nil, mode == 1, let anchor = lastReliableFix, let h = heading,
+      canEstimate(anchorAge: -anchor.timestamp.timeIntervalSinceNow, drift: drift, step: d,
+        compassAge: -headingTime.timeIntervalSinceNow)
     else { return }
+    let p = activeEstimate ?? P(anchor.coordinate.longitude, anchor.coordinate.latitude)
     drift += d
-    estimate = map.snap(P(m: p.x + d * sin(h), n: p.y + d * cos(h)))
+    estimate = P(m: p.x + d * sin(h), n: p.y + d * cos(h))
+    locationStatus = "測位中断：歩数と方位で短距離補完中（推定）"
   }
   func locationManager(_ manager: CLLocationManager, didUpdateHeading h: CLHeading) {
     if wantsLocation, h.headingAccuracy >= 0 && h.headingAccuracy <= 35 {
@@ -294,8 +335,11 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
       scale = max(scale, 0.6)
       awaitingCenter = false
     }
-    estimate = nil
-    drift = 0
+    if !weakFix {
+      lastReliableFix = f
+      estimate = nil
+      drift = 0
+    }
     guard manual == nil, !weakFix, let p = measured, let r = route else { return }
     let v = r.progress(p)
     offRoute = v.offset > max(45, f.horizontalAccuracy * 1.6)

@@ -14,6 +14,14 @@ func markerBearing(course: Double, courseAccuracy: Double, speed: Double, fixAge
   return nil
 }
 
+// Bound dead reckoning to a recent real anchor and short total drift; never
+// promote an estimate to a measured position or use it indefinitely.
+func canEstimate(anchorAge: Double, drift: Double, step: Double, compassAge: Double) -> Bool {
+  anchorAge.isFinite && anchorAge >= 0 && anchorAge <= 120 &&
+  drift.isFinite && drift >= 0 && step.isFinite && step > 0 && drift + step <= 90 &&
+  compassAge.isFinite && compassAge >= -2 && compassAge <= 10
+}
+
 struct P: Hashable {
   let x, y: Double
   init(_ lon: Double, _ lat: Double) {

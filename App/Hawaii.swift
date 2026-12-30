@@ -40,7 +40,7 @@ struct Home: View {
         VStack(alignment: .leading, spacing: 12) {
           HStack {
             Image(systemName: "wifi.circle.fill").foregroundStyle(.teal).font(.largeTitle)
-            Text("Hawaii Wi-Fi").font(.title2.bold())
+            Text("ハワイマップ").font(.title2.bold())
             Spacer()
             Button("設定", systemImage: "gearshape.fill") { settings = true }.labelStyle(.iconOnly).font(.title2)
             Button("保存と出典", systemImage: "arrow.down.circle") { storage = true }.labelStyle(
@@ -109,6 +109,7 @@ struct Home: View {
     VStack(alignment: .leading, spacing: 7) {
       TimelineView(.periodic(from: .now, by: 1)) { _ in
         VStack(alignment: .leading) {
+          Text(m.wifiText + " ・ " + m.positionSource)
           if let f = m.fix {
             Text(
               "±\(meters(f.horizontalAccuracy)) ・ \(f.timestamp.formatted(date:.omitted,time:.standard)) ・ \(max(0,Int(-f.timestamp.timeIntervalSinceNow)))秒前"
@@ -119,7 +120,7 @@ struct Home: View {
           }
           if m.manual != nil {
             Text("指定地点を使用中・自動追跡なし").foregroundStyle(.orange)
-          } else if m.estimate != nil {
+          } else if m.activeEstimate != nil {
             Text("歩数と方位からの推定・誤差あり").foregroundStyle(.orange)
           }
         }
@@ -417,7 +418,14 @@ struct SettingsView: View {
     NavigationStack {
       Form {
         Section("位置情報の検証") {
+          LabeledContent("Wi-Fi経路", value: m.wifiText)
           LabeledContent("権限", value: m.permissionText)
+          LabeledContent("歩数補完", value: m.motionText)
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
+            LabeledContent("位置の種類", value: m.positionSource)
+          }
+          Text("標準測位を常に優先し、途切れた場合は最後の有効な位置から最大120秒・90mまで歩数/方位で補完します。推定中は自動経路案内を保留します。Wi-Fiに接続しても位置が必ず取得できるわけではありません。")
+            .font(.footnote)
           LabeledContent("精度の許可", value: m.precision == .fullAccuracy ? "正確な位置情報" : "おおよその位置情報")
           Button("現在地を検証", systemImage: "location.viewfinder") { m.locate(recenter: false) }
           Text(m.locationStatus).foregroundStyle(.secondary)

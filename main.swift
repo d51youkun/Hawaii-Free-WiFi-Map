@@ -68,3 +68,11 @@ precondition(markerBearing(course: 90, courseAccuracy: -1, speed: 3, fixAge: 2, 
 precondition(markerBearing(course: 90, courseAccuracy: 5, speed: 3, fixAge: 40, compass: 180, compassAge: 12) == nil)
 precondition(markerBearing(course: 360, courseAccuracy: 5, speed: 3, fixAge: 2, compass: 0, compassAge: 1) == 0)
 print("location bearing selection passed")
+
+precondition(canEstimate(anchorAge: 25, drift: 0, step: 0.72, compassAge: 1))
+precondition(canEstimate(anchorAge: 120, drift: 89, step: 1, compassAge: 10))
+precondition(!canEstimate(anchorAge: 121, drift: 0, step: 0.72, compassAge: 1))
+precondition(!canEstimate(anchorAge: 25, drift: 89.5, step: 0.72, compassAge: 1))
+precondition(!canEstimate(anchorAge: 25, drift: 0, step: 0.72, compassAge: 11))
+precondition(!canEstimate(anchorAge: 25, drift: 0, step: 0, compassAge: 1))
+print("dead reckoning limit tests passed")

@@ -72,7 +72,7 @@ struct Chart: View {
 
           }
         }
-        if let p = m.manual ?? m.estimate {
+        if let p = m.manual {
           Image(systemName: "location.circle.fill").font(.largeTitle).foregroundStyle(.orange)
             .position(screen(p))
         }
@@ -134,24 +134,39 @@ struct Chart: View {
         }
         // Separate marker above roads and pins; non-interactive so pin taps still
         // work. A blue dot is honest when the heading/course is unknown.
-        if let p = m.measured {
-          TimelineView(.periodic(from: .now, by: 1)) { _ in
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          if let p = m.activeEstimate ?? m.measured {
+            let estimated = m.activeEstimate != nil
             ZStack {
-              Circle().fill(.white).frame(width: 36, height: 36).shadow(radius: 3)
+              Circle().fill(Color.blue.opacity(0.18)).frame(width: 66, height: 66)
+              Circle().fill(.white).frame(width: 52, height: 52)
+                .overlay(Circle().stroke(Color.blue, lineWidth: 3))
+                .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
               if let direction = m.bearing {
                 Image(systemName: "location.north.fill")
-                  .font(.system(size: 26, weight: .bold))
+                  .font(.system(size: 36, weight: .bold))
                   .foregroundStyle(.blue)
                   .rotationEffect(.degrees(direction))
               } else {
-                Circle().fill(.blue).frame(width: 27, height: 27)
+                Circle().fill(.blue).frame(width: 32, height: 32)
               }
+              if m.weakFix {
+                Circle().stroke(.orange, style: StrokeStyle(lineWidth: 3, dash: [5, 4]))
+                  .frame(width: 58, height: 58)
+              }
+              Text(estimated ? "推定現在地" : (m.weakFix ? "現在地（低精度）" : "現在地"))
+                .font(.system(size: 14, weight: .heavy))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(m.weakFix ? Color.orange : Color.blue, in: Capsule())
+                .overlay(Capsule().stroke(.white, lineWidth: 1.5))
+                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                .fixedSize().offset(y: 44)
             }
-            .opacity(m.weakFix ? 0.55 : 1)
-            .accessibilityLabel(m.weakFix ? "現在地（精度不足）" : "現在地")
+            .accessibilityLabel(estimated ? "推定現在地" : (m.weakFix ? "現在地（精度不足）" : "現在地"))
+            .position(screen(p))
           }
-          .position(screen(p)).zIndex(10).allowsHitTesting(false)
-        }
+        }.zIndex(10).allowsHitTesting(false)
       }.clipped().contentShape(Rectangle())
         .simultaneousGesture(
           DragGesture(minimumDistance: 6).updating($drag) { v, state, _ in state = v.translation }

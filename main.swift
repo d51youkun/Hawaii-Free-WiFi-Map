@@ -89,8 +89,12 @@ precondition(directionReading(compass: nil, compassAccuracy: -1, compassAge: 20,
 let north = directionReading(compass: 359.8, compassAccuracy: 44, compassAge: 0, isMagnetic: true,
     course: 0, courseAccuracy: -1, speed: 0, fixAge: 1)!
 precondition(north.cardinal == "北" && north.roundedDegrees == 0 && north.coneHalfAngle == 44 && north.isMagnetic)
-precondition(!shouldAcceptPosition(oldAccuracy: 10, oldAge: 2, newAccuracy: 500, newAge: 0))
+precondition(!shouldAcceptPosition(oldAccuracy: 10, oldAge: 1, newAccuracy: 500, newAge: 0))
 precondition(shouldAcceptPosition(oldAccuracy: 10, oldAge: 5, newAccuracy: 500, newAge: 0))
 precondition(shouldAcceptPosition(oldAccuracy: 10, oldAge: 2, newAccuracy: 15, newAge: 0))
 precondition(!shouldAcceptPosition(oldAccuracy: 10, oldAge: 2, newAccuracy: -1, newAge: 0))
 print("orientation/uncertainty and position stability tests passed")
+
+precondition(shouldAcceptPosition(oldAccuracy: 10, oldAge: 1, newAccuracy: 60, newAge: 0))
+precondition(shouldAcceptPosition(oldAccuracy: 10, oldAge: 1.5, newAccuracy: 500, newAge: 0))
+print("low latency position acceptance tests passed")

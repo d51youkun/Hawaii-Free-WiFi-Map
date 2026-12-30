@@ -23,7 +23,21 @@ func size(_ url: URL) -> String {
     countStyle: .file)
 }
 
+// High-frequency sensor notifications are separate from map/list/navigation
+// drawing. A heading sample must never invalidate the full road canvas.
+final class LocationPulse: ObservableObject {
+  @Published private(set) var revision: UInt64 = 0
+  func signal() { revision &+= 1 }
+}
+
 final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
+  let locationPulse = LocationPulse()
+  private var freshnessTimer: Timer?
+  private var routeWorkID: UUID?
+  private var lastRouteProgress = Date.distantPast
+  private(set) var lastFixInterval: Double?
+  private(set) var lastDeliveryLag: Double?
+
   let gps = CLLocationManager(), steps = CMPedometer()
   @Published var island = 0
   @Published var mode = 1
@@ -31,12 +45,12 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   @Published var scale = 0.14
   @Published var map: Atlas?
   @Published var selected: Spot?
-  @Published var fix: CLLocation?
-  @Published var heading: Double?
-  @Published var headingTime = Date.distantPast
-  @Published var headingAccuracy: Double = -1
-  @Published var headingIsMagnetic = false
-  @Published var locationStatus = "位置情報を準備中"
+  var fix: CLLocation?
+  var heading: Double?
+  var headingTime = Date.distantPast
+  var headingAccuracy: Double = -1
+  var headingIsMagnetic = false
+  var locationStatus = "位置情報を準備中"
   @Published var permission: CLAuthorizationStatus = .notDetermined
   @Published var precision: CLAccuracyAuthorization = .reducedAccuracy
   private var wantsLocation = false
@@ -87,11 +101,11 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
       speed: fix?.speed ?? -1, fixAge: fix.map { -$0.timestamp.timeIntervalSinceNow } ?? .infinity)
   }
   @Published var manual: P?
-  @Published var estimate: P?
+  var estimate: P?
   @Published var route: Route?
   @Published var message = ""
   @Published var next = 0
-  @Published var along = 0.0
+  var along = 0.0
   @Published var offRoute = false
   @Published var picking = false
   @Published var busy = false
@@ -181,7 +195,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     super.init()
     gps.delegate = self
     gps.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-    gps.headingFilter = 1
+    gps.headingFilter = kCLHeadingFilterNone
     gps.distanceFilter = kCLDistanceFilterNone
     gps.activityType = .otherNavigation
     gps.pausesLocationUpdatesAutomatically = false
@@ -206,7 +220,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
     load(currentStop?.island ?? 0)
   }
-  deinit { wifiMonitor.cancel() }
+  deinit { wifiMonitor.cancel(); freshnessTimer?.invalidate() }
   var awaitingCenter = false
   var navAfterPicking = false
   // The foreground permission belongs to the installed host (AppNext when
@@ -215,6 +229,13 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     let first = !hasStarted
     hasStarted = true
     wantsLocation = true
+    if freshnessTimer == nil {
+      let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+        self?.locationPulse.signal()
+      }
+      RunLoop.main.add(timer, forMode: .common)
+      freshnessTimer = timer
+    }
     if first {
       UIDevice.current.beginGeneratingDeviceOrientationNotifications()
       if selected == nil { awaitingCenter = true }
@@ -224,6 +245,8 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   }
   func pauseLocation() {
     wantsLocation = false
+    freshnessTimer?.invalidate()
+    freshnessTimer = nil
     stopTracking()
   }
   func locate(recenter: Bool = true) {
@@ -269,9 +292,10 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
   }
   private func synchronizeLocation() {
-    permission = gps.authorizationStatus
-    precision = gps.accuracyAuthorization
+    if permission != gps.authorizationStatus { permission = gps.authorizationStatus }
+    if precision != gps.accuracyAuthorization { precision = gps.accuracyAuthorization }
     guard wantsLocation else { return }
+    defer { locationPulse.signal() }
     switch permission {
     case .authorizedAlways, .authorizedWhenInUse:
       locationStatus = precision == .fullAccuracy ? "現在地を取得中…" : "おおよその位置情報のみ許可。正確な位置情報をオンにできます。"
@@ -321,9 +345,12 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
     drift += d
     estimate = P(m: p.x + d * sin(h), n: p.y + d * cos(h))
     locationStatus = "測位中断：歩数と方位で短距離補完中（推定）"
+    locationPulse.signal()
   }
   func locationManager(_ manager: CLLocationManager, didUpdateHeading h: CLHeading) {
-    if wantsLocation, h.headingAccuracy >= 0 && h.headingAccuracy <= 45 {
+    guard wantsLocation else { return }
+    defer { locationPulse.signal() }
+    if h.headingAccuracy >= 0 && h.headingAccuracy <= 45 {
       let degrees = h.trueHeading >= 0 ? h.trueHeading : h.magneticHeading
       if degrees >= 0 && degrees < 360 {
         heading = degrees * Double.pi / 180
@@ -338,6 +365,7 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
   }
   func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
     guard wantsLocation else { return }
+    defer { locationPulse.signal() }
     if (error as? CLError)?.code == .denied {
       synchronizeLocation()
       locationStatus = "位置情報が拒否されています。iPad設定のAppNext（または地図アプリ）を確認してください。"
@@ -355,7 +383,10 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
       guard shouldAcceptPosition(oldAccuracy: previous.horizontalAccuracy,
           oldAge: -previous.timestamp.timeIntervalSinceNow, newAccuracy: f.horizontalAccuracy,
           newAge: -f.timestamp.timeIntervalSinceNow) else { return }
+      lastFixInterval = f.timestamp.timeIntervalSince(previous.timestamp)
     }
+    lastDeliveryLag = max(0, -f.timestamp.timeIntervalSinceNow)
+    defer { locationPulse.signal() }
     fix = f
     locationStatus = weakFix ? "測位結果あり（精度不足または古い結果）" : "現在地を取得しました"
     if awaitingCenter, !weakFix, let p = measured, p.d(centers[island]) < 180_000 {
@@ -369,16 +400,37 @@ final class Model: NSObject, ObservableObject, CLLocationManagerDelegate {
       drift = 0
     }
     guard manual == nil, !weakFix, let p = measured, let r = route else { return }
-    let v = r.progress(p)
-    offRoute = v.offset > max(45, f.horizontalAccuracy * 1.6)
-    if offRoute {
-      if Date().timeIntervalSince(lastRun) > 20 && !busy { calculate() }
-      return
+    // Projection onto a long route can be expensive. Coalesce progress work and
+    // keep it off the main thread so the sensor marker never waits on navigation.
+    guard routeWorkID == nil, Date().timeIntervalSince(lastRouteProgress) >= 0.25 else { return }
+    let workID = UUID(), token = generation
+    routeWorkID = workID
+    lastRouteProgress = Date()
+    let accuracy = f.horizontalAccuracy
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let v = r.progress(p)
+      let isOffRoute = v.offset > max(45, accuracy * 1.6)
+      let newAlong = max(0, min(r.length, v.along))
+      let newGuide = r.guideIndex(along: newAlong)
+      DispatchQueue.main.async {
+        guard let self, self.routeWorkID == workID else { return }
+        self.routeWorkID = nil
+        guard self.generation == token, self.manual == nil, !self.weakFix,
+              let latest = self.fix, latest.timestamp.timeIntervalSince(f.timestamp) < 2 else { return }
+        if self.offRoute != isOffRoute { self.offRoute = isOffRoute }
+        if isOffRoute {
+          if Date().timeIntervalSince(self.lastRun) > 20 && !self.busy { self.calculate() }
+          return
+        }
+        self.along = newAlong
+        if self.next != newGuide { self.next = newGuide }
+        self.locationPulse.signal()
+      }
     }
-    along = max(0, min(r.length, v.along))
-    next = r.guideIndex(along: along)
   }
   func clear() {
+    routeWorkID = nil
+    lastRouteProgress = .distantPast
     generation = UUID()
     busy = false
     route = nil

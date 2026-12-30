@@ -44,11 +44,12 @@ func directionReading(compass: Double?, compassAccuracy: Double, compassAge: Dou
 }
 
 // Reject a very coarse replacement only for a few seconds after a recent
-// accurate fix. Beyond that, display the latest reported accuracy honestly.
+// accurate fix, and only for a grossly degraded fix. Beyond that, display the
+// latest reported accuracy honestly rather than holding a stale dot.
 func shouldAcceptPosition(oldAccuracy: Double, oldAge: Double, newAccuracy: Double, newAge: Double) -> Bool {
   guard newAccuracy.isFinite && newAccuracy >= 0 && newAge.isFinite && newAge >= -2 else { return false }
-  if oldAge >= -2 && oldAge <= 4 && oldAccuracy >= 0 && oldAccuracy <= 25 &&
-      newAccuracy > max(40, oldAccuracy * 2.5) { return false }
+  if oldAge >= -2 && oldAge <= 1.25 && oldAccuracy >= 0 && oldAccuracy <= 25 &&
+      newAccuracy > max(100, oldAccuracy * 4) { return false }
   return true
 }
 

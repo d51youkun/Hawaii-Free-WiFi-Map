@@ -25,13 +25,16 @@ struct Home: View {
         && (cat == "すべて" || s.cat == cat) && (!onlyFree || s.rule == "完全無料")
         && (filter == 0 || (filter == 1 ? m.favorites : m.recent).contains(s.id))
     }
+    return a
+  }
+  func sortedSpots(_ spots: [Spot]) -> [Spot] {
     if filter == 2 {
-      return a.sorted {
+      return spots.sorted {
         (m.recent.firstIndex(of: $0.id) ?? 99) < (m.recent.firstIndex(of: $1.id) ?? 99)
       }
     }
-    guard let p = m.origin else { return a.sorted { $0.name < $1.name } }
-    return a.sorted { p.d($0.p) < p.d($1.p) }
+    guard let p = m.origin else { return spots.sorted { $0.name < $1.name } }
+    return spots.sorted { p.d($0.p) < p.d($1.p) }
   }
   var body: some View {
     let spots = matches
@@ -107,24 +110,7 @@ struct Home: View {
   }
   var location: some View {
     VStack(alignment: .leading, spacing: 7) {
-      TimelineView(.periodic(from: .now, by: 1)) { _ in
-        VStack(alignment: .leading) {
-          Text(m.wifiText + " ・ " + m.positionSource)
-          if let f = m.fix {
-            Text(
-              "±\(meters(f.horizontalAccuracy)) ・ \(f.timestamp.formatted(date:.omitted,time:.standard)) ・ \(max(0,Int(-f.timestamp.timeIntervalSinceNow)))秒前"
-            )
-            if m.weakFix { Text("精度不足または古い位置です。自動案内を保留中").foregroundStyle(.orange) }
-          } else {
-            Text(m.locationStatus).foregroundStyle(.secondary)
-          }
-          if m.manual != nil {
-            Text("指定地点を使用中・自動追跡なし").foregroundStyle(.orange)
-          } else if m.activeEstimate != nil {
-            Text("歩数と方位からの推定・誤差あり").foregroundStyle(.orange)
-          }
-        }
-      }.font(.caption)
+      LivePositionSummary(m: m, pulse: m.locationPulse)
       HStack {
         Button("現在地を使う") {
           m.clear()
@@ -155,12 +141,14 @@ struct Home: View {
         }
         Toggle("完全無料のみ", isOn: $onlyFree).font(.caption)
       }
+      TimelineView(.periodic(from: .now, by: 1)) { _ in
+        let ordered = sortedSpots(spots)
       Text("\(spots.count)件 ・ \(filter==2 ? "閲覧順":m.origin==nil ? "名前順":"近い順") ・ 条件未確認を含む").font(
         .caption
       ).foregroundStyle(.secondary)
       ScrollView {
         LazyVStack(alignment: .leading) {
-          ForEach(spots) { s in
+          ForEach(ordered) { s in
             Button {
               m.select(s)
             } label: {
@@ -178,6 +166,7 @@ struct Home: View {
             Divider()
           }
         }
+      }
       }
     }
   }
@@ -205,12 +194,14 @@ struct Home: View {
         Text(s.cat + " ・ " + s.rule).foregroundStyle(.teal)
         if let stop = m.selectedStop {
           Text("予定（ハワイ時間）  " + stop.day + " " + stop.time).font(.headline)
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
           if let r = m.route {
             Text("経路 残り " + meters(max(0,r.length-m.along)) +
                  " / 最終道路端から " + meters(r.gap)).font(.headline)
           } else if let p = m.manual ?? (m.weakFix ? nil : m.measured), p.d(s.p) < 180_000 {
             Text("直線距離 " + meters(p.d(s.p))).font(.headline)
           } else { Text("現在地未取得・距離不明").font(.caption).foregroundStyle(.secondary) }
+          }
         }
         Button {
           taxi = TaxiCard(id:s.id,name:m.selectedStop?.englishName ?? s.name,
@@ -246,8 +237,10 @@ struct Home: View {
           Text("自転車").tag(4)
         }
         .pickerStyle(.segmented).onChange(of: m.mode) { _, _ in m.clear() }
-        Button(m.busy ? "計算中…" : m.origin == nil ? "地図で出発地を指定" : "ナビ開始（文字のみ）") { m.calculate() }
-          .buttonStyle(.borderedProminent).disabled(m.busy)
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          Button(m.busy ? "計算中…" : m.origin == nil ? "地図で出発地を指定" : "ナビ開始（文字のみ）") { m.calculate() }
+            .buttonStyle(.borderedProminent).disabled(m.busy)
+        }
         if let r = m.route {
           Text(
             "\(meters(r.length)) ・ 約\(Int(ceil(r.length/(m.mode==1 ? 80.0:m.mode==2 ? 500.0:240.0))))分"
@@ -418,32 +411,7 @@ struct SettingsView: View {
     NavigationStack {
       Form {
         Section("位置情報の検証") {
-          LabeledContent("Wi-Fi経路", value: m.wifiText)
-          LabeledContent("権限", value: m.permissionText)
-          LabeledContent("歩数補完", value: m.motionText)
-          TimelineView(.periodic(from: .now, by: 1)) { _ in
-            if let reading = m.direction {
-              LabeledContent(reading.source, value: "\(reading.cardinal) \(reading.roundedDegrees)° ±\(Int(reading.accuracy.rounded()))°")
-            } else {
-              LabeledContent("方角", value: "未取得")
-            }
-          }
-          TimelineView(.periodic(from: .now, by: 1)) { _ in
-            LabeledContent("位置の種類", value: m.positionSource)
-          }
-          Text("標準測位を常に優先し、途切れた場合は最後の有効な位置から最大120秒・90mまで歩数/方位で補完します。推定中は自動経路案内を保留します。Wi-Fiに接続しても位置が必ず取得できるわけではありません。")
-            .font(.footnote)
-          LabeledContent("精度の許可", value: m.precision == .fullAccuracy ? "正確な位置情報" : "おおよその位置情報")
-          Button("現在地を検証", systemImage: "location.viewfinder") { m.locate(recenter: false) }
-          Text(m.locationStatus).foregroundStyle(.secondary)
-          if let f = m.fix {
-            LabeledContent("緯度", value: String(format: "%.6f", f.coordinate.latitude))
-            LabeledContent("経度", value: String(format: "%.6f", f.coordinate.longitude))
-            LabeledContent("水平精度", value: String(format: "±%.0f m", f.horizontalAccuracy))
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-              LabeledContent("取得時刻", value: f.timestamp.formatted(date: .omitted, time: .standard) + " / " + String(max(0, Int(-f.timestamp.timeIntervalSinceNow))) + "秒前")
-            }
-          }
+          LiveLocationDiagnostics(m: m, pulse: m.locationPulse)
           Button("iPadの位置情報設定を開く", systemImage: "gear") {
             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
           }
@@ -588,5 +556,75 @@ struct TaxiAddressView: View {
         .foregroundStyle(Color.black).background(Color.white).contentShape(Rectangle())
     }.buttonStyle(.plain).ignoresSafeArea().preferredColorScheme(.light)
       .accessibilityHint("Tap to close")
+  }
+}
+
+
+struct LivePositionSummary: View {
+  let m: Model
+  @ObservedObject var pulse: LocationPulse
+  var body: some View {
+    let _ = pulse.revision
+        VStack(alignment: .leading) {
+          Text(m.wifiText + " ・ " + m.positionSource)
+          if let f = m.fix {
+            Text(
+              "±\(meters(f.horizontalAccuracy)) ・ \(f.timestamp.formatted(date:.omitted,time:.standard)) ・ \(max(0,Int(-f.timestamp.timeIntervalSinceNow)))秒前"
+            )
+            if m.weakFix { Text("精度不足または古い位置です。自動案内を保留中").foregroundStyle(.orange) }
+          } else {
+            Text(m.locationStatus).foregroundStyle(.secondary)
+          }
+          if m.manual != nil {
+            Text("指定地点を使用中・自動追跡なし").foregroundStyle(.orange)
+          } else if m.activeEstimate != nil {
+            Text("歩数と方位からの推定・誤差あり").foregroundStyle(.orange)
+          }
+        }
+.font(.caption)
+  }
+}
+
+struct LiveLocationDiagnostics: View {
+  let m: Model
+  @ObservedObject var pulse: LocationPulse
+  var body: some View {
+    let _ = pulse.revision
+    Group {
+          LabeledContent("Wi-Fi経路", value: m.wifiText)
+          LabeledContent("権限", value: m.permissionText)
+          LabeledContent("歩数補完", value: m.motionText)
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
+            if let reading = m.direction {
+              LabeledContent(reading.source, value: "\(reading.cardinal) \(reading.roundedDegrees)° ±\(Int(reading.accuracy.rounded()))°")
+            } else {
+              LabeledContent("方角", value: "未取得")
+            }
+          }
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
+            LabeledContent("位置の種類", value: m.positionSource)
+          }
+          Text("標準測位を常に優先し、途切れた場合は最後の有効な位置から最大120秒・90mまで歩数/方位で補完します。推定中は自動経路案内を保留します。Wi-Fiに接続しても位置が必ず取得できるわけではありません。")
+            .font(.footnote)
+          LabeledContent("精度の許可", value: m.precision == .fullAccuracy ? "正確な位置情報" : "おおよその位置情報")
+          Button("現在地を検証", systemImage: "location.viewfinder") { m.locate(recenter: false) }
+          Text(m.locationStatus).foregroundStyle(.secondary)
+          if let interval = m.lastFixInterval {
+            LabeledContent("測位の更新間隔", value: String(format: "%.2f秒", interval))
+          }
+          if let lag = m.lastDeliveryLag {
+            LabeledContent("測位から受信", value: String(format: "%.0fms", lag * 1000))
+          }
+          Text("測位・方位はOSから届いた瞬間に現在地レイヤーへ反映します。道路の再描画とは独立しています。")
+            .font(.footnote)
+          if let f = m.fix {
+            LabeledContent("緯度", value: String(format: "%.6f", f.coordinate.latitude))
+            LabeledContent("経度", value: String(format: "%.6f", f.coordinate.longitude))
+            LabeledContent("水平精度", value: String(format: "±%.0f m", f.horizontalAccuracy))
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+              LabeledContent("取得時刻", value: f.timestamp.formatted(date: .omitted, time: .standard) + " / " + String(max(0, Int(-f.timestamp.timeIntervalSinceNow))) + "秒前")
+            }
+          }
+    }
   }
 }
